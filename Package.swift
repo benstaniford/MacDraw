@@ -8,6 +8,11 @@ let package = Package(
         .executableTarget(
             name: "MacDraw",
             path: "Sources/MacDraw"
-        )
+        ),
+        .testTarget(
+            name: "MacDrawTests",
+            dependencies: ["MacDraw"],
+            path: "Tests/MacDrawTests"
+        ),
     ]
 )

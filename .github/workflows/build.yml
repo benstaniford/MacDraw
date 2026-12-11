@@ -19,6 +19,9 @@ jobs:
           xcodebuild -version
           swift --version
 
+      - name: Unit tests
+        run: swift test
+
       - name: Build universal app
         run: ./scripts/build-app.sh
 

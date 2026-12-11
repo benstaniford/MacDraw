@@ -4,8 +4,11 @@ import Foundation
 enum FileSaver {
     static let prefix = "drawing-"
 
+    /// Tests point this at a temporary folder so they never touch ~/GraphicsTab.
+    static var folderOverride: URL?
+
     static var folder: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        folderOverride ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("GraphicsTab", isDirectory: true)
     }
 
