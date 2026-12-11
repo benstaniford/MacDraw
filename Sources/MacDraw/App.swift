@@ -98,21 +98,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.center()
         window.setFrameAutosaveName("MacDrawMainWindow")
 
+        // An earlier build could squash the window and that size got remembered: undo it.
+        if window.frame.width < window.minSize.width || window.frame.height < window.minSize.height {
+            window.setContentSize(NSSize(width: 1200, height: 780))
+            window.center()
+        }
+
         let content = NSView()
         window.contentView = content
 
         topBar = TopBar(canvas: canvas, dragTile: dragTile, target: self,
                         undo: #selector(undoAction(_:)), clear: #selector(clearAction(_:)),
                         save: #selector(quickSave(_:)))
-        let bar: NSView = topBar.view
         palette.onSelect = { [weak self] t in self?.choose(t) }
-        let status = makeStatusBar()
+        Self.layOut(content: content, bar: topBar.view, palette: palette, canvas: canvas, status: makeStatusBar())
+    }
+
+    /// Top bar, then palette | canvas, then status bar, with separator lines between.
+    static func layOut(content: NSView, bar: NSView, palette: NSView, canvas: NSView, status: NSView) {
         let topLine = NSBox()
         topLine.boxType = .separator
         let bottomLine = NSBox()
         bottomLine.boxType = .separator
-        let paletteLine = NSBox()
+        // A separator decides its direction from its frame. Made with a zero frame it counts as
+        // horizontal and wants to be 1 point tall, which squashed the whole window. Start it tall
+        // and let it stretch.
+        let paletteLine = NSBox(frame: NSRect(x: 0, y: 0, width: 1, height: 100))
         paletteLine.boxType = .separator
+        paletteLine.setContentHuggingPriority(.init(1), for: .vertical)
+        paletteLine.setContentCompressionResistancePriority(.init(1), for: .vertical)
 
         for v in [bar, topLine, palette, paletteLine, canvas, bottomLine, status] {
             v.translatesAutoresizingMaskIntoConstraints = false
