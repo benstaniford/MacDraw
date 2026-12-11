@@ -309,6 +309,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         } else if t == .text {
             status += " · \(canvas.textStyle.family) \(Int(canvas.textStyle.size.rounded())) pt"
         }
+        if t.usesOpacity && canvas.opacity < 1 {
+            status += " · \(Int((canvas.opacity * 100).rounded()))% opacity"
+        }
         statusLabel.stringValue = status + "  —  " + t.hint
         saveSettings()
     }
@@ -414,6 +417,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let c = defaults.array(forKey: "color") as? [Double], c.count == 4 {
             canvas.color = NSColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: c[3])
         }
+        let opacity = defaults.double(forKey: "opacity")
+        if opacity > 0 { canvas.opacity = CGFloat(opacity) }
         if let v = int("shapeKind"), let k = ShapeKind(rawValue: v), ShapeKind.pickable.contains(k) {
             canvas.shapeKind = k
         }
@@ -444,6 +449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             defaults.set([Double(c.redComponent), Double(c.greenComponent),
                           Double(c.blueComponent), Double(c.alphaComponent)], forKey: "color")
         }
+        defaults.set(Double(canvas.opacity), forKey: "opacity")
         defaults.set(canvas.tool.rawValue, forKey: "tool")
         defaults.set(canvas.shapeKind.rawValue, forKey: "shapeKind")
         defaults.set(canvas.fillStyle.rawValue, forKey: "fillStyle")

@@ -56,6 +56,8 @@ enum Tool: Int, CaseIterable {
 
     var isFreehand: Bool { [.pen, .pencil, .eraser, .spray].contains(self) }
     var usesThickness: Bool { isFreehand || [.line, .arrow, .shape].contains(self) }
+    /// Tools that lay down paint, so can lay it down see-through.
+    var usesOpacity: Bool { [.pen, .pencil, .spray, .fill, .line, .arrow, .shape, .text].contains(self) }
     /// One-off tools (eraser toggle, eye dropper, crop) hand back to the last tool like this.
     var isReturnTarget: Bool { ![.eraser, .eyedropper, .crop].contains(self) }
     /// Tools worth starting with at the next launch.
@@ -96,13 +98,46 @@ final class Stroke {
     let color: CGColor
     let size: CGFloat
     let seed: UInt64
+    /// The whole stroke is laid down at this opacity, so where it crosses itself it doesn't darken.
+    let opacity: CGFloat
     var points: [StrokePoint] = []
 
-    init(tool: Tool, color: CGColor, size: CGFloat, seed: UInt64) {
+    init(tool: Tool, color: CGColor, size: CGFloat, seed: UInt64, opacity: CGFloat = 1) {
         self.tool = tool
         self.color = color
         self.size = size
         self.seed = seed
+        self.opacity = opacity
+    }
+
+    /// The same stroke at full strength, for drawing into a layer that is laid down at `opacity`.
+    var solid: Stroke {
+        let s = Stroke(tool: tool, color: color, size: size, seed: seed)
+        s.points = points
+        return s
+    }
+
+    /// The area the stroke can touch.
+    var bounds: CGRect {
+        guard let first = points.first else { return .null }
+        var r = CGRect(origin: first.location, size: .zero)
+        for p in points { r = r.union(CGRect(origin: p.location, size: .zero)) }
+        let pad = size + 4
+        return r.insetBy(dx: -pad, dy: -pad)
+    }
+}
+
+extension CGContext {
+    /// Runs `body` so that everything it draws lands as one piece at `opacity`: parts that overlap
+    /// each other don't build up. `rect` must hold everything drawn.
+    func withOpacity(_ opacity: CGFloat, in rect: CGRect, _ body: () -> Void) {
+        guard opacity < 1 else { body(); return }
+        saveGState()
+        defer { restoreGState() }
+        setAlpha(max(0, opacity))
+        beginTransparencyLayer(in: rect, auxiliaryInfo: nil)
+        body()
+        endTransparencyLayer()
     }
 }
 

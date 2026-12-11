@@ -22,7 +22,7 @@ xattr -dr com.apple.quarantine /Applications/MacDraw.app
 
 ## Tools
 
-Pick a tool from the palette on the left, or press its key. The bar at the top holds the colour, the line thickness and the options for the current tool.
+Pick a tool from the palette on the left, or press its key. The bar at the top holds the colour, the line thickness, the opacity and the options for the current tool.
 
 | Key | Tool | Notes |
 |---|---|---|
@@ -46,6 +46,7 @@ Esc cancels a shape or crop while you're dragging. Holding a pen button erases w
 |---|---|
 | `X` | Swap pen ↔ pencil |
 | `[` / `]` | Thinner / thicker (smaller / larger font with the Text tool) |
+| `1`–`9` / `0` | Opacity 10–90% / solid (painting tools; not the eraser) |
 | `⌘Z` / `⇧⌘Z` | Undo / redo |
 | `⌘⌫` | Clear canvas (can be undone) |
 | `⌘S` | Quick save to `~/GraphicsTab` |
@@ -53,7 +54,7 @@ Esc cancels a shape or crop while you're dragging. Holding a pen button erases w
 | `⌘C` | Copy the drawing as an image |
 | `⇧⌘O` | Open the `~/GraphicsTab` folder |
 
-Each tool remembers its own thickness. Your tool, colour, thicknesses, shape and font choices are kept between launches. After a crop, saving, copying and dragging all use the cropped picture.
+Each tool remembers its own thickness. Your tool, colour, opacity, thicknesses, shape and font choices are kept between launches. After a crop, saving, copying and dragging all use the cropped picture.
 
 ## Setting up a Gaomon S620
 
