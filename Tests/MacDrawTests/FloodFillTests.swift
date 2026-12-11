@@ -3,13 +3,13 @@ import XCTest
 
 /// These use a bitmap with no CTM scale (1 pixel = 1 point), like the canvas at 1x.
 final class FloodFillTests: XCTestCase {
-    private let red = CGColor(red: 1, green: 0, blue: 0, alpha: 1)
+    private let red = CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
     private let all = CGRect(x: 0, y: 0, width: 100, height: 100)
 
     /// A black box outline from (20, 20) to (80, 80).
     private func boxed() -> CGContext {
         let ctx = makeBitmap()
-        ctx.setStrokeColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+        ctx.setStrokeColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
         ctx.setLineWidth(2)
         ctx.stroke(CGRect(x: 20, y: 20, width: 60, height: 60))
         return ctx
@@ -59,7 +59,7 @@ final class FloodFillTests: XCTestCase {
     /// The mask is stored top row first; replay must not flip it upside down.
     func testReplayKeepsTheMaskUpright() throws {
         let ctx = makeBitmap()
-        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+        ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 30, width: 100, height: 2)) // wall across the top third
         let item = try XCTUnwrap(fill(ctx, x: 50, y: 10))
 
@@ -72,7 +72,7 @@ final class FloodFillTests: XCTestCase {
     func testToleranceDecidesWhatCountsAsTheSameColour() {
         let strict = makeBitmap(), loose = makeBitmap()
         for ctx in [strict, loose] {
-            ctx.setFillColor(CGColor(red: 0.9, green: 0.9, blue: 0.9, alpha: 1))
+            ctx.setFillColor(CGColor(srgbRed: 0.9, green: 0.9, blue: 0.9, alpha: 1))
             ctx.fill(CGRect(x: 50, y: 0, width: 50, height: 100)) // light grey right half
         }
         _ = fill(strict, x: 10, y: 50, tolerance: FillTolerance.low.value)

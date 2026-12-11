@@ -4,10 +4,13 @@ import XCTest
 /// Drives the canvas with synthesised mouse and key events, the way a user would.
 final class CanvasToolTests: XCTestCase {
     private var canvas: CanvasView!
+    /// Exported pixels per point, fixed by the screen, so measured before any crop.
+    private var scale: CGFloat = 1
 
     override func setUp() {
         canvas = CanvasView(frame: NSRect(x: 0, y: 0, width: 200, height: 150))
         canvas.color = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+        scale = CGFloat(canvas.flattenedImage()!.width) / 200
     }
 
     // MARK: Helpers
@@ -40,9 +43,6 @@ final class CanvasToolTests: XCTestCase {
 
     private var exported: CGImage { canvas.flattenedImage()! }
 
-    /// Points per exported pixel.
-    private var scale: CGFloat { CGFloat(exported.width) / canvas.bounds.width }
-
     /// Colour of the exported drawing at a point, as 0–255 RGB.
     private func color(at x: CGFloat, _ y: CGFloat) -> [Int] {
         let img = exported
@@ -51,9 +51,8 @@ final class CanvasToolTests: XCTestCase {
                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h)) // row 0 of memory is the top
-        let s = CGFloat(w) / (canvas.bounds.width > 0 ? canvas.bounds.width : 1)
         let px = pixels(ctx)
-        let o = Int(y * s) * ctx.bytesPerRow + Int(x * s) * 4
+        let o = Int(y * scale) * ctx.bytesPerRow + Int(x * scale) * 4
         return [Int(px[o]), Int(px[o + 1]), Int(px[o + 2])]
     }
 
@@ -176,11 +175,10 @@ final class CanvasToolTests: XCTestCase {
 
     func testCropShrinksTheExportAndUndoes() {
         let fullWidth = exported.width
-        let s = scale
         canvas.tool = .crop
         drag((10, 10), (110, 60))
-        XCTAssertEqual(exported.width, Int(100 * s))
-        XCTAssertEqual(exported.height, Int(50 * s))
+        XCTAssertEqual(exported.width, Int(100 * scale))
+        XCTAssertEqual(exported.height, Int(50 * scale))
         XCTAssertEqual(canvas.tool, .pen, "back to the last tool")
         canvas.undo()
         XCTAssertEqual(exported.width, fullWidth)

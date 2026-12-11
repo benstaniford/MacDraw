@@ -1,7 +1,7 @@
 import XCTest
 @testable import MacDraw
 
-private let black = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
+private let black = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
 
 private func shape(_ kind: ShapeKind, from a: (CGFloat, CGFloat), to b: (CGFloat, CGFloat), width: CGFloat = 3,
                    fill: FillStyle = .outline, heads: ArrowHeads = .end) -> ShapeItem {
@@ -36,7 +36,7 @@ final class ShapeRendererTests: XCTestCase {
 
     func testOutlineOnWhiteCoversWhatIsUnderneath() {
         let ctx = makeBitmap()
-        ctx.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: 100, height: 100))
         ShapeRenderer.render(shape(.diamond, from: (20, 20), to: (80, 80), fill: .outlineOnWhite), in: ctx)
         let px = pixels(ctx)
