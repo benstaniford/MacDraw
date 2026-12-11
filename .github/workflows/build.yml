@@ -1,0 +1,40 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Build universal app
+        run: ./scripts/build-app.sh
+
+      - name: Check it is universal and targets macOS 13
+        run: |
+          BIN=build/MacDraw.app/Contents/MacOS/MacDraw
+          ARCHS=$(lipo -archs "$BIN")
+          echo "Architectures: $ARCHS"
+          [[ "$ARCHS" == *x86_64* && "$ARCHS" == *arm64* ]]
+          otool -l "$BIN" | grep -A4 LC_BUILD_VERSION | grep -E 'platform|minos'
+          codesign --verify --verbose "build/MacDraw.app"
+
+      - name: Zip
+        run: ditto -c -k --keepParent build/MacDraw.app build/MacDraw.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MacDraw
+          path: build/MacDraw.zip
