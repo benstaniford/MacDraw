@@ -2,8 +2,10 @@ import XCTest
 @testable import MacDraw
 
 final class BrushWidthTests: XCTestCase {
+    private let pressureBrushes: [Tool] = [.pen, .pencil, .eraser]
+
     func testWidthGrowsWithPressure() {
-        for tool in Tool.allCases {
+        for tool in pressureBrushes {
             let light = BrushRenderer.width(tool: tool, size: 10, pressure: 0.1)
             let hard = BrushRenderer.width(tool: tool, size: 10, pressure: 1)
             XCTAssertLessThan(light, hard, "\(tool.name)")
@@ -11,18 +13,23 @@ final class BrushWidthTests: XCTestCase {
     }
 
     func testFullPressureGivesFullSize() {
-        for tool in Tool.allCases {
+        for tool in pressureBrushes {
             XCTAssertEqual(BrushRenderer.width(tool: tool, size: 10, pressure: 1), 10, accuracy: 0.0001)
         }
     }
 
     func testPressureIsClamped() {
-        for tool in Tool.allCases {
+        for tool in pressureBrushes {
             XCTAssertEqual(BrushRenderer.width(tool: tool, size: 10, pressure: 5),
                            BrushRenderer.width(tool: tool, size: 10, pressure: 1))
             XCTAssertEqual(BrushRenderer.width(tool: tool, size: 10, pressure: -1),
                            BrushRenderer.width(tool: tool, size: 10, pressure: 0.02))
         }
+    }
+
+    func testSprayWidthIsItsSizeWhateverThePressure() {
+        XCTAssertEqual(BrushRenderer.width(tool: .spray, size: 30, pressure: 0.1), 30)
+        XCTAssertEqual(BrushRenderer.width(tool: .spray, size: 30, pressure: 1), 30)
     }
 
     func testTinyBrushHasMinimumWidth() {

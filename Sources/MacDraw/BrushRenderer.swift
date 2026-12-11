@@ -13,6 +13,7 @@ enum BrushRenderer {
         case .pen: return max(0.6, size * (0.12 + 0.88 * pow(p, 0.7)))
         case .pencil: return max(0.5, size * (0.35 + 0.65 * p))
         case .eraser: return max(1, size * (0.4 + 0.6 * p))
+        default: return size
         }
     }
 
@@ -64,13 +65,14 @@ enum BrushRenderer {
     /// Draws the part of the stroke that point `i` adds. Returns the area touched.
     @discardableResult
     static func renderSegment(_ s: Stroke, index i: Int, in ctx: CGContext) -> CGRect {
-        draw(piece(s, index: i), stroke: s, seedIndex: i, isDot: i == 0, in: ctx)
+        if s.tool == .spray { return spray(s, index: i, in: ctx) }
+        return draw(piece(s, index: i), stroke: s, seedIndex: i, isDot: i == 0, in: ctx)
     }
 
     /// Draws the tail from the last midpoint to the final sample. Call once when the stroke ends.
     @discardableResult
     static func renderEnd(_ s: Stroke, in ctx: CGContext) -> CGRect {
-        guard let pc = endPiece(s) else { return .null }
+        guard s.tool != .spray, let pc = endPiece(s) else { return .null }
         return draw(pc, stroke: s, seedIndex: s.points.count, isDot: false, in: ctx)
     }
 
@@ -155,7 +157,37 @@ enum BrushRenderer {
                     ctx.fillEllipse(in: CGRect(x: gx - gr, y: gy - gr, width: 2 * gr, height: 2 * gr))
                 }
             }
+
+        default:
+            break
         }
         return dirty
+    }
+
+    /// Spray can: each sample scatters seeded dots over a disc, more of them with more pressure.
+    /// The canvas adds samples on a timer while the pen is held, so paint builds up in one place.
+    private static func spray(_ s: Stroke, index i: Int, in ctx: CGContext) -> CGRect {
+        let pt = s.points[i]
+        let radius = max(2, s.size / 2)
+        let p = min(max(pt.pressure, 0.05), 1)
+        // Mix the index in, so each sample's stream isn't the last one's shifted by a step.
+        var mixer = SplitMix64(state: s.seed ^ (UInt64(i) &* 0xD1B5_4A32_D192_ED03))
+        var rng = SplitMix64(state: mixer.next())
+        let count = max(2, Int(((4 + s.size * 0.5) * (0.25 + 0.75 * p)).rounded()))
+        let dot = max(0.5, s.size * 0.025)
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.setBlendMode(.normal)
+        ctx.setFillColor(s.color)
+        for _ in 0..<count {
+            let ang = rng.unit() * 2 * CGFloat.pi
+            let d = radius * rng.unit().squareRoot()
+            let x = pt.location.x + cos(ang) * d
+            let y = pt.location.y + sin(ang) * d
+            ctx.fillEllipse(in: CGRect(x: x - dot, y: y - dot, width: 2 * dot, height: 2 * dot))
+        }
+        let r = radius + dot + 1
+        return CGRect(x: pt.location.x - r, y: pt.location.y - r, width: 2 * r, height: 2 * r)
     }
 }
