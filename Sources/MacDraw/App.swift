@@ -16,25 +16,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var window: NSWindow!
     private let canvas = CanvasView()
     private let dragTile = DragTile()
-    private var toolControl: NSSegmentedControl!
-    private var colorWell: NSColorWell!
-    private var sizeSlider: NSSlider!
-    private var sizeLabel: NSTextField!
+    private let palette = ToolPalette()
+    private var topBar: TopBar!
     private var statusLabel: NSTextField!
     private var messageLabel: NSTextField!
 
     private var lastSavedURL: URL?
     private var lastSavedChange = 0
     private let defaults = UserDefaults.standard
-
-    private let swatches: [(String, NSColor)] = [
-        ("Black", NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)),
-        ("Blue", NSColor(srgbRed: 0.12, green: 0.37, blue: 0.82, alpha: 1)),
-        ("Red", NSColor(srgbRed: 0.85, green: 0.15, blue: 0.15, alpha: 1)),
-        ("Green", NSColor(srgbRed: 0.10, green: 0.60, blue: 0.25, alpha: 1)),
-        ("Orange", NSColor(srgbRed: 0.95, green: 0.55, blue: 0.05, alpha: 1)),
-        ("Purple", NSColor(srgbRed: 0.50, green: 0.25, blue: 0.75, alpha: 1)),
-    ]
 
     // MARK: - Lifecycle
 
@@ -73,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// Asks about unsaved work. Returns false if the user cancelled.
     private func confirmUnsaved() -> Bool {
+        canvas.commitText()
         guard isUnsaved else { return true }
         let alert = NSAlert()
         alert.messageText = "Save your drawing first?"
@@ -98,11 +88,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     // MARK: - Window
 
     private func buildWindow() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 780),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.title = "MacDraw"
-        window.minSize = NSSize(width: 720, height: 420)
+        window.minSize = NSSize(width: 980, height: 480)
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
@@ -111,14 +101,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let content = NSView()
         window.contentView = content
 
-        let bar = makeToolbar()
+        topBar = TopBar(canvas: canvas, dragTile: dragTile, target: self,
+                        undo: #selector(undoAction(_:)), clear: #selector(clearAction(_:)),
+                        save: #selector(quickSave(_:)))
+        let bar: NSView = topBar.view
+        palette.onSelect = { [weak self] t in self?.choose(t) }
         let status = makeStatusBar()
         let topLine = NSBox()
         topLine.boxType = .separator
         let bottomLine = NSBox()
         bottomLine.boxType = .separator
+        let paletteLine = NSBox()
+        paletteLine.boxType = .separator
 
-        for v in [bar, topLine, canvas, bottomLine, status] {
+        for v in [bar, topLine, palette, paletteLine, canvas, bottomLine, status] {
             v.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(v)
         }
@@ -133,8 +129,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             topLine.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             topLine.trailingAnchor.constraint(equalTo: content.trailingAnchor),
 
+            palette.topAnchor.constraint(equalTo: topLine.bottomAnchor),
+            palette.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            palette.bottomAnchor.constraint(equalTo: bottomLine.topAnchor),
+            palette.widthAnchor.constraint(equalToConstant: ToolPalette.width),
+
+            paletteLine.topAnchor.constraint(equalTo: topLine.bottomAnchor),
+            paletteLine.leadingAnchor.constraint(equalTo: palette.trailingAnchor),
+            paletteLine.bottomAnchor.constraint(equalTo: bottomLine.topAnchor),
+            paletteLine.widthAnchor.constraint(equalToConstant: 1),
+
             canvas.topAnchor.constraint(equalTo: topLine.bottomAnchor),
-            canvas.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            canvas.leadingAnchor.constraint(equalTo: paletteLine.trailingAnchor),
             canvas.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             canvas.bottomAnchor.constraint(equalTo: bottomLine.topAnchor),
 
@@ -147,76 +153,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             status.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             status.heightAnchor.constraint(equalToConstant: 24),
         ])
-    }
-
-    private func makeToolbar() -> NSView {
-        toolControl = NSSegmentedControl(labels: Tool.allCases.map { $0.name }, trackingMode: .selectOne,
-                                         target: self, action: #selector(toolControlChanged(_:)))
-        toolControl.refusesFirstResponder = true
-        toolControl.toolTip = "Pen (B) · Pencil (N) · Eraser (E) · swap Pen/Pencil (X)"
-
-        colorWell = NSColorWell(frame: NSRect(x: 0, y: 0, width: 44, height: 26))
-        colorWell.target = self
-        colorWell.action = #selector(colorWellChanged(_:))
-        colorWell.refusesFirstResponder = true
-        colorWell.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        colorWell.heightAnchor.constraint(equalToConstant: 26).isActive = true
-
-        let swatchButtons: [NSView] = swatches.enumerated().map { (index, entry) -> NSView in
-            let b = NSButton(title: "", target: self, action: #selector(swatchClicked(_:)))
-            b.tag = index
-            b.isBordered = false
-            b.wantsLayer = true
-            b.layer?.backgroundColor = entry.1.cgColor
-            b.layer?.cornerRadius = 11
-            b.layer?.borderWidth = 1
-            b.layer?.borderColor = NSColor(white: 0.5, alpha: 0.5).cgColor
-            b.refusesFirstResponder = true
-            b.toolTip = entry.0
-            b.widthAnchor.constraint(equalToConstant: 22).isActive = true
-            b.heightAnchor.constraint(equalToConstant: 22).isActive = true
-            return b
-        }
-
-        sizeSlider = NSSlider(value: 4, minValue: 1, maxValue: 100,
-                              target: self, action: #selector(sizeSliderChanged(_:)))
-        sizeSlider.refusesFirstResponder = true
-        sizeSlider.toolTip = "Brush size ( [ smaller · ] larger )"
-        sizeSlider.widthAnchor.constraint(equalToConstant: 130).isActive = true
-
-        sizeLabel = NSTextField(labelWithString: "4 px")
-        sizeLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-        sizeLabel.widthAnchor.constraint(equalToConstant: 46).isActive = true
-
-        let undo = toolbarButton("Undo", symbol: "arrow.uturn.backward", action: #selector(undoAction(_:)))
-        undo.toolTip = "Undo (⌘Z)"
-        let clear = toolbarButton("Clear", symbol: "trash", action: #selector(clearAction(_:)))
-        clear.toolTip = "Clear the canvas (⌘⌫), can be undone"
-        let save = toolbarButton("Save", symbol: "square.and.arrow.down", action: #selector(quickSave(_:)))
-        save.toolTip = "Save to ~/GraphicsTab (⌘S)"
-
-        let dragLabel = NSTextField(labelWithString: "Drag →")
-        dragLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        dragLabel.textColor = .secondaryLabelColor
-        dragTile.canvas = canvas
-        dragTile.widthAnchor.constraint(equalToConstant: 64).isActive = true
-        dragTile.heightAnchor.constraint(equalToConstant: 40).isActive = true
-
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-
-        var views: [NSView] = [toolControl, verticalLine(), colorWell]
-        views += swatchButtons
-        views += [verticalLine(), sizeSlider, sizeLabel, spacer, undo, clear, save, verticalLine(), dragLabel, dragTile]
-
-        let stack = NSStackView(views: views)
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
-        stack.setCustomSpacing(4, after: colorWell)
-        return stack
     }
 
     private func makeStatusBar() -> NSView {
@@ -233,25 +169,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         stack.alignment = .centerY
         stack.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
         return stack
-    }
-
-    private func toolbarButton(_ title: String, symbol: String, action: Selector) -> NSButton {
-        let b = NSButton(title: title, target: self, action: action)
-        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: title) {
-            b.image = img
-            b.imagePosition = .imageLeading
-        }
-        b.bezelStyle = .rounded
-        b.refusesFirstResponder = true
-        return b
-    }
-
-    private func verticalLine() -> NSView {
-        let line = NSBox()
-        line.boxType = .separator
-        line.widthAnchor.constraint(equalToConstant: 1).isActive = true
-        line.heightAnchor.constraint(equalToConstant: 26).isActive = true
-        return line
     }
 
     // MARK: - Menus
@@ -293,13 +210,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // Single-key shortcuts are handled by the canvas, not set as menu key equivalents, so they
         // never steal typing from text fields (e.g. the colour panel's hex field).
         let tools = NSMenu(title: "Tools")
-        tools.addItem(item("Pen    B", #selector(selectPen(_:))))
-        tools.addItem(item("Pencil    N", #selector(selectPencil(_:))))
-        tools.addItem(item("Eraser    E", #selector(toggleEraser(_:))))
+        for t in Tool.allCases {
+            if t == .spray || t == .line { tools.addItem(.separator()) }
+            let mi = item("\(t.name)    \(t.shortcut.uppercased())", #selector(selectToolItem(_:)))
+            mi.tag = t.rawValue
+            tools.addItem(mi)
+        }
+        tools.addItem(.separator())
         tools.addItem(item("Swap Pen / Pencil    X", #selector(swapTools(_:))))
         tools.addItem(.separator())
-        tools.addItem(item("Smaller Brush    [", #selector(smallerBrush(_:))))
-        tools.addItem(item("Larger Brush    ]", #selector(largerBrush(_:))))
+        tools.addItem(item("Thinner    [", #selector(smallerBrush(_:))))
+        tools.addItem(item("Thicker    ]", #selector(largerBrush(_:))))
         addSubmenu(tools, title: "Tools", to: main)
 
         let windowMenu = NSMenu(title: "Window")
@@ -330,6 +251,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(undoAction(_:)): return canvas.canUndo
         case #selector(redoAction(_:)): return canvas.canRedo
         case #selector(clearAction(_:)): return canvas.hasContent
+        case #selector(selectToolItem(_:)):
+            menuItem.state = menuItem.tag == canvas.tool.rawValue ? .on : .off
+            return true
         default: return true
         }
     }
@@ -337,47 +261,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     // MARK: - Controls
 
     private func focusCanvas() {
-        window.makeFirstResponder(canvas)
+        canvas.takeFocus()
     }
 
-    @objc private func toolControlChanged(_ sender: NSSegmentedControl) {
-        if let t = Tool(rawValue: sender.selectedSegment) { canvas.tool = t }
+    private func choose(_ t: Tool) {
+        if t == .eraser && canvas.tool == .eraser {
+            canvas.toggleEraser()
+        } else {
+            canvas.tool = t
+        }
         focusCanvas()
     }
 
-    @objc private func colorWellChanged(_ sender: NSColorWell) {
-        canvas.color = sender.color
-        if canvas.tool == .eraser { canvas.tool = canvas.lastDrawingTool }
+    @objc private func selectToolItem(_ sender: NSMenuItem) {
+        if let t = Tool(rawValue: sender.tag) { choose(t) }
     }
 
-    @objc private func swatchClicked(_ sender: NSButton) {
-        canvas.color = swatches[sender.tag].1
-        if canvas.tool == .eraser { canvas.tool = canvas.lastDrawingTool }
-        focusCanvas()
-    }
-
-    @objc private func sizeSliderChanged(_ sender: NSSlider) {
-        canvas.currentSize = CGFloat(sender.doubleValue.rounded())
-    }
-
-    @objc private func selectPen(_ sender: Any?) { canvas.tool = .pen }
-    @objc private func selectPencil(_ sender: Any?) { canvas.tool = .pencil }
-    @objc private func toggleEraser(_ sender: Any?) { canvas.toggleEraser() }
     @objc private func swapTools(_ sender: Any?) { canvas.swapPenPencil() }
     @objc private func smallerBrush(_ sender: Any?) { canvas.adjustSize(smaller: true) }
     @objc private func largerBrush(_ sender: Any?) { canvas.adjustSize(smaller: false) }
-    @objc private func undoAction(_ sender: Any?) { canvas.undo(); focusCanvas() }
+    @objc func undoAction(_ sender: Any?) { canvas.undo(); focusCanvas() }
     @objc private func redoAction(_ sender: Any?) { canvas.redo(); focusCanvas() }
-    @objc private func clearAction(_ sender: Any?) { canvas.clearCanvas(); focusCanvas() }
+    @objc func clearAction(_ sender: Any?) { canvas.clearCanvas(); focusCanvas() }
 
     private func syncControls() {
-        guard toolControl != nil else { return }
-        let size = canvas.currentSize
-        toolControl.selectedSegment = canvas.tool.rawValue
-        sizeSlider.doubleValue = Double(size)
-        sizeLabel.stringValue = "\(Int(size.rounded())) px"
-        if colorWell.color != canvas.color { colorWell.color = canvas.color }
-        statusLabel.stringValue = "\(canvas.tool.name) · \(Int(size.rounded())) px  —  hold a pen button to erase"
+        guard topBar != nil else { return }
+        let t = canvas.tool
+        palette.selected = t
+        topBar.sync()
+        var status = t.name
+        if t.usesThickness {
+            status += " · \(Int(canvas.currentSize.rounded())) px"
+        } else if t == .text {
+            status += " · \(canvas.textStyle.family) \(Int(canvas.textStyle.size.rounded())) pt"
+        }
+        statusLabel.stringValue = status + "  —  " + t.hint
         saveSettings()
     }
 
@@ -468,6 +386,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: - Settings
 
+    private func int(_ key: String) -> Int? {
+        defaults.object(forKey: key) as? Int
+    }
+
     private func restoreSettings() {
         var sizes = canvas.sizes
         for t in Tool.allCases {
@@ -478,8 +400,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let c = defaults.array(forKey: "color") as? [Double], c.count == 4 {
             canvas.color = NSColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: c[3])
         }
+        if let v = int("shapeKind"), let k = ShapeKind(rawValue: v), ShapeKind.pickable.contains(k) {
+            canvas.shapeKind = k
+        }
+        if let v = int("fillStyle"), let f = FillStyle(rawValue: v) { canvas.fillStyle = f }
+        if let v = int("arrowHeads"), let a = ArrowHeads(rawValue: v) { canvas.arrowHeads = a }
+        if let v = int("fillTolerance"), let t = FillTolerance(rawValue: v) { canvas.fillTolerance = t }
+
+        var style = canvas.textStyle
+        if let family = defaults.string(forKey: "font.family"),
+           NSFontManager.shared.availableFontFamilies.contains(family) {
+            style.family = family
+        }
+        let size = defaults.double(forKey: "font.size")
+        if size > 0 { style.size = CGFloat(size) }
+        style.bold = defaults.bool(forKey: "font.bold")
+        style.italic = defaults.bool(forKey: "font.italic")
+        canvas.textStyle = style
+
         let saved = Tool(rawValue: defaults.integer(forKey: "tool")) ?? .pen
-        canvas.tool = saved == .eraser ? .pen : saved
+        canvas.tool = saved.isRestorable ? saved : .pen
     }
 
     private func saveSettings() {
@@ -491,5 +431,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                           Double(c.blueComponent), Double(c.alphaComponent)], forKey: "color")
         }
         defaults.set(canvas.tool.rawValue, forKey: "tool")
+        defaults.set(canvas.shapeKind.rawValue, forKey: "shapeKind")
+        defaults.set(canvas.fillStyle.rawValue, forKey: "fillStyle")
+        defaults.set(canvas.arrowHeads.rawValue, forKey: "arrowHeads")
+        defaults.set(canvas.fillTolerance.rawValue, forKey: "fillTolerance")
+        defaults.set(canvas.textStyle.family, forKey: "font.family")
+        defaults.set(Double(canvas.textStyle.size), forKey: "font.size")
+        defaults.set(canvas.textStyle.bold, forKey: "font.bold")
+        defaults.set(canvas.textStyle.italic, forKey: "font.italic")
     }
 }

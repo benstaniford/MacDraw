@@ -3,7 +3,9 @@
 A small, native macOS drawing app made for graphics tablets. Written in Swift and AppKit with no dependencies.
 
 - Runs on **Apple Silicon and Intel** (universal binary), **macOS 13 Ventura and later**
-- Pressure-sensitive **pen** and **pencil**, plus an eraser
+- Pressure-sensitive **pen**, **pencil** and **spray can**, plus an eraser
+- Paint-style tools: **line**, **arrow**, **shapes** (including flowchart shapes), **fill**, **eye dropper**, **text** with any installed font, and **crop**
+- A **colour picker**: one-click swatches, plus a colour wheel, hex entry and the full macOS colour panel
 - **Hold a pen button to erase**, and let go to go back to drawing
 - **⌘S saves instantly** to `~/GraphicsTab` as `drawing-0001.png`, `drawing-0002.png`, … (the folder is created if it's missing)
 - **Drag the thumbnail** in the toolbar into Microsoft Teams, OneNote or Finder, or press **⌘C** and paste
@@ -18,15 +20,32 @@ The app is ad-hoc signed but not notarised, so the first time you open it, right
 xattr -dr com.apple.quarantine /Applications/MacDraw.app
 ```
 
+## Tools
+
+Pick a tool from the palette on the left, or press its key. The bar at the top holds the colour, the line thickness and the options for the current tool.
+
+| Key | Tool | Notes |
+|---|---|---|
+| `B` | Pen | Pressure changes the width |
+| `N` | Pencil | Pressure changes the darkness |
+| `E` | Eraser | Press again to go back to the last tool |
+| `S` | Spray can | Keeps spraying while you hold still. Press harder for more paint |
+| `F` | Fill | Fills the area you click. Tolerance is in the top bar |
+| `I` | Eye dropper | Picks a colour, then goes back to the last tool. ⌥-click does the same with any tool |
+| `L` | Line | Hold ⇧ to snap to 45° |
+| `A` | Arrow | One head or both ends. Hold ⇧ to snap to 45° |
+| `R` | Shapes | Rectangle, rounded rectangle, terminator, ellipse, diamond, parallelogram, document, cylinder, hexagon, triangle. Outline, filled, or outline on white (good for flowcharts drawn over lines). Hold ⇧ for a square or circle |
+| `T` | Text | Click and type. Pick the font, size, bold and italic in the top bar. ⌘↩ or click away to finish, Esc to cancel |
+| `C` | Crop | Drag around the part to keep. ⌘Z undoes it |
+
+Esc cancels a shape or crop while you're dragging. Holding a pen button erases whatever tool is selected.
+
 ## Shortcuts
 
 | Key | Action |
 |---|---|
-| `B` | Pen |
-| `N` | Pencil |
-| `E` | Eraser on/off |
 | `X` | Swap pen ↔ pencil |
-| `[` / `]` | Smaller / larger brush |
+| `[` / `]` | Thinner / thicker (smaller / larger font with the Text tool) |
 | `⌘Z` / `⇧⌘Z` | Undo / redo |
 | `⌘⌫` | Clear canvas (can be undone) |
 | `⌘S` | Quick save to `~/GraphicsTab` |
@@ -34,7 +53,7 @@ xattr -dr com.apple.quarantine /Applications/MacDraw.app
 | `⌘C` | Copy the drawing as an image |
 | `⇧⌘O` | Open the `~/GraphicsTab` folder |
 
-Each tool remembers its own size. Your tool, colour and sizes are kept between launches.
+Each tool remembers its own thickness. Your tool, colour, thicknesses, shape and font choices are kept between launches. After a crop, saving, copying and dragging all use the cropped picture.
 
 ## Setting up a Gaomon S620
 
