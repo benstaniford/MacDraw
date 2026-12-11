@@ -1,30 +1,30 @@
 import AppKit
 
-/// The drawing surface. Strokes are drawn into an offscreen bitmap as the pen moves; the bitmap is
-/// rebuilt from the list of strokes on undo, resize or a change of screen resolution.
-final class CanvasView: NSView {
-    /// Tool, colour, size or eraser state changed.
+/// The drawing surface. Items are drawn into an offscreen bitmap as they are made; the bitmap is
+/// rebuilt from the list of items on undo, resize or a change of screen resolution.
+final class CanvasView: NSView, NSTextViewDelegate {
+    /// Tool, colour, size or tool options changed.
     var onStateChange: (() -> Void)?
-    /// The drawing changed (stroke finished, undo, redo, clear).
+    /// The drawing changed (item added, undo, redo, clear, crop).
     var onContentChange: (() -> Void)?
 
     var tool: Tool = .pen {
         didSet {
-            if tool != .eraser { lastDrawingTool = tool }
+            if tool != oldValue { finishPendingWork() }
+            if tool.isReturnTarget { lastDrawingTool = tool }
             stateChanged()
         }
     }
     private(set) var lastDrawingTool: Tool = .pen
 
     var color: NSColor = .black {
-        didSet { stateChanged() }
+        didSet {
+            updateEditorStyle()
+            stateChanged()
+        }
     }
 
-    var sizes: [Tool: CGFloat] = [
-        .pen: Tool.pen.defaultSize,
-        .pencil: Tool.pencil.defaultSize,
-        .eraser: Tool.eraser.defaultSize,
-    ] {
+    var sizes: [Tool: CGFloat] = Dictionary(uniqueKeysWithValues: Tool.allCases.map { ($0, $0.defaultSize) }) {
         didSet { stateChanged() }
     }
 
@@ -33,29 +33,76 @@ final class CanvasView: NSView {
         set { sizes[tool] = min(max(newValue, 1), 200) }
     }
 
+    var shapeKind: ShapeKind = .rectangle { didSet { stateChanged() } }
+    var fillStyle: FillStyle = .outline { didSet { stateChanged() } }
+    var arrowHeads: ArrowHeads = .end { didSet { stateChanged() } }
+    var fillTolerance: FillTolerance = .medium { didSet { stateChanged() } }
+    var textStyle: TextStyle = .standard {
+        didSet {
+            updateEditorStyle()
+            stateChanged()
+        }
+    }
+
     /// Goes up on every change to the drawing; used to tell whether it has been saved.
     private(set) var changeCount = 0
 
-    var canUndo: Bool { current == nil && !items.isEmpty }
-    var canRedo: Bool { current == nil && !redoItems.isEmpty }
+    var canUndo: Bool { !isBusy && (!items.isEmpty || textEditor != nil) }
+    var canRedo: Bool { !isBusy && !redoItems.isEmpty }
 
     /// True if anything has been drawn since the last clear.
     var hasContent: Bool {
         for item in items.reversed() {
             switch item {
             case .clear: return false
-            case .stroke(let s) where s.tool != .eraser: return true
-            case .stroke: continue
+            case .stroke(let s) where s.tool == .eraser: continue
+            case .crop: continue
+            default: return true
             }
         }
         return false
     }
 
+    /// Size of the drawing after a crop. Nil means the drawing is the whole view.
+    private var pageSize: CGSize? {
+        for item in items.reversed() {
+            switch item {
+            case .clear: return nil
+            case .crop(let r): return r.size
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    /// The part of the view that is the drawing.
+    private var pageRect: CGRect {
+        pageSize.map { CGRect(origin: .zero, size: $0) } ?? bounds
+    }
+
+    /// Where drawing may land in the bitmap: the page after a crop, or all of it before one.
+    private var drawableRect: CGRect {
+        pageSize.map { CGRect(origin: .zero, size: $0) } ?? CGRect(origin: .zero, size: bitmapSize)
+    }
+
     private var items: [CanvasItem] = []
     private var redoItems: [CanvasItem] = []
     private var current: Stroke?
-    /// Set while a mouse/pen button is held; the tool that press draws with.
+    /// Set while a mouse/pen button is held for a freehand tool; the tool that press draws with.
     private var activeTool: Tool?
+    private var lastSample: StrokePoint?
+    private var sprayTimer: Timer?
+
+    /// Line, arrow, shape and crop drags.
+    private var dragStart: CGPoint?
+    private var previewShape: ShapeItem?
+    private var previewDirty = CGRect.null
+    private var cropRect: CGRect?
+
+    private var textEditor: TextEditorView?
+    var isEditingText: Bool { textEditor != nil }
+
+    private var isBusy: Bool { current != nil || dragStart != nil }
 
     private var bitmap: CGContext?
     private var bitmapSize: CGSize = .zero // in points
@@ -69,6 +116,15 @@ final class CanvasView: NSView {
     override var isOpaque: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    private var srgbColor: CGColor {
+        (color.usingColorSpace(.sRGB) ?? .black).cgColor
+    }
+
+    /// Gives keyboard focus to the text being typed, or else the canvas.
+    func takeFocus() {
+        window?.makeFirstResponder(textEditor ?? self)
+    }
 
     // MARK: - Bitmap
 
@@ -108,28 +164,123 @@ final class CanvasView: NSView {
         guard let ctx = bitmap else { return }
         let all = CGRect(origin: .zero, size: bitmapSize)
         ctx.clear(all)
+        var clip = all
         for item in items {
             switch item {
-            case .clear: ctx.clear(all)
-            case .stroke(let s): BrushRenderer.render(s, in: ctx, finished: true)
+            case .clear:
+                ctx.clear(all)
+                clip = all
+            case .crop(let r):
+                applyCrop(r, in: ctx)
+                clip = CGRect(origin: .zero, size: r.size)
+            default:
+                render(item, in: ctx, clip: clip)
             }
         }
         if let c = current {
-            BrushRenderer.render(c, in: ctx, finished: false)
+            clipped(ctx) { BrushRenderer.render(c, in: ctx, finished: false) }
         }
+    }
+
+    @discardableResult
+    private func render(_ item: CanvasItem, in ctx: CGContext, clip: CGRect) -> CGRect {
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.clip(to: clip)
+        switch item {
+        case .stroke(let s):
+            BrushRenderer.render(s, in: ctx, finished: true)
+            return .null
+        case .shape(let s): return ShapeRenderer.render(s, in: ctx)
+        case .text(let t): return TextRenderer.render(t, in: ctx)
+        case .fill(let f): return FloodFill.render(f, in: ctx)
+        case .crop, .clear: return .null
+        }
+    }
+
+    /// Runs `body` with drawing limited to the page.
+    private func clipped<T>(_ ctx: CGContext, _ body: () -> T) -> T {
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.clip(to: drawableRect)
+        return body()
+    }
+
+    /// Keeps only `r`, moved to the top left.
+    private func applyCrop(_ r: CGRect, in ctx: CGContext) {
+        let all = CGRect(origin: .zero, size: bitmapSize)
+        let s = bitmapScale
+        let px = CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s).integral
+        let piece = ctx.makeImage()?.cropping(to: px)
+        ctx.clear(all)
+        guard let piece else { return }
+        let w = CGFloat(piece.width) / s, h = CGFloat(piece.height) / s
+        ctx.saveGState()
+        ctx.interpolationQuality = .none
+        ctx.translateBy(x: 0, y: h)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(piece, in: CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.restoreGState()
     }
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.white.setFill()
         dirtyRect.fill()
         ensureBitmap()
-        guard let bmp = bitmap, let img = bmp.makeImage(),
-              let ctx = NSGraphicsContext.current?.cgContext else { return }
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        if let bmp = bitmap, let img = bmp.makeImage() {
+            ctx.saveGState()
+            ctx.translateBy(x: 0, y: bitmapSize.height)
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.interpolationQuality = .none
+            ctx.draw(img, in: CGRect(origin: .zero, size: bitmapSize))
+            ctx.restoreGState()
+        }
+
+        // After a crop, grey out the area beyond the drawing.
+        if let size = pageSize {
+            let page = CGRect(origin: .zero, size: size)
+            ctx.saveGState()
+            ctx.addRect(bounds)
+            ctx.addRect(page)
+            ctx.setFillColor(NSColor(white: 0.8, alpha: 1).cgColor)
+            ctx.fillPath(using: .evenOdd)
+            ctx.setStrokeColor(NSColor(white: 0.6, alpha: 1).cgColor)
+            ctx.setLineWidth(1)
+            ctx.stroke(page.insetBy(dx: -0.5, dy: -0.5))
+            ctx.restoreGState()
+        }
+
+        if let s = previewShape {
+            ctx.saveGState()
+            ctx.clip(to: pageRect)
+            ShapeRenderer.render(s, in: ctx)
+            ctx.restoreGState()
+        }
+
+        if let r = cropRect {
+            ctx.saveGState()
+            ctx.addRect(pageRect)
+            ctx.addRect(r)
+            ctx.setFillColor(NSColor(white: 0, alpha: 0.3).cgColor)
+            ctx.fillPath(using: .evenOdd)
+            dashedBox(r.insetBy(dx: 0.5, dy: 0.5), in: ctx)
+            ctx.restoreGState()
+        }
+
+        if let tv = textEditor {
+            dashedBox(tv.frame.insetBy(dx: -3, dy: -2), in: ctx)
+        }
+    }
+
+    private func dashedBox(_ r: CGRect, in ctx: CGContext) {
         ctx.saveGState()
-        ctx.translateBy(x: 0, y: bitmapSize.height)
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.interpolationQuality = .none
-        ctx.draw(img, in: CGRect(origin: .zero, size: bitmapSize))
+        ctx.setLineWidth(1)
+        ctx.setStrokeColor(NSColor.white.cgColor)
+        ctx.stroke(r)
+        ctx.setStrokeColor(NSColor(white: 0.25, alpha: 1).cgColor)
+        ctx.setLineDash(phase: 0, lengths: [4, 3])
+        ctx.stroke(r)
         ctx.restoreGState()
     }
 
@@ -158,73 +309,55 @@ final class CanvasView: NSView {
         isTablet(e) ? CGFloat(e.pressure) : 1
     }
 
-    private func beginPress(_ e: NSEvent, tool t: Tool) {
-        if current != nil { endStroke() }
-        activeTool = t
-        addSample(e)
-    }
-
-    private func addSample(_ e: NSEvent) {
-        guard let t = activeTool else { return }
-        let p = pressure(e)
-        // Pen lifted off the surface while a barrel button is still held: stop drawing until it
-        // touches down again. This keeps "hold button to erase" from erasing while hovering.
-        if isTablet(e) && p <= 0 {
-            endStroke()
+    override func mouseDown(with e: NSEvent) {
+        // A click while typing finishes the text and does nothing else.
+        if textEditor != nil {
+            commitText()
             return
         }
-        let pt = StrokePoint(location: location(e), pressure: p)
-        ensureBitmap()
-        guard let ctx = bitmap else { return }
-
-        if let s = current {
-            if let last = s.points.last,
-               hypot(last.location.x - pt.location.x, last.location.y - pt.location.y) < 0.4 {
-                return
-            }
-            s.points.append(pt)
-            dirty(BrushRenderer.renderSegment(s, index: s.points.count - 1, in: ctx))
-        } else {
-            let srgb = color.usingColorSpace(.sRGB) ?? .black
-            let s = Stroke(tool: t, color: srgb.cgColor, size: sizes[t] ?? t.defaultSize,
-                           seed: UInt64.random(in: 0...UInt64.max))
-            s.points.append(pt)
-            current = s
-            dirty(BrushRenderer.renderSegment(s, index: 0, in: ctx))
-        }
-    }
-
-    private func endPress() {
-        endStroke()
-        activeTool = nil
-    }
-
-    private func endStroke() {
-        guard let s = current else { return }
-        current = nil
-        if let ctx = bitmap {
-            dirty(BrushRenderer.renderEnd(s, in: ctx))
-        }
-        items.append(.stroke(s))
-        redoItems.removeAll()
-        changeCount += 1
-        onContentChange?()
-    }
-
-    private func dirty(_ r: CGRect) {
-        guard !r.isNull else { return }
-        setNeedsDisplay(r.intersection(bounds))
-    }
-
-    override func mouseDown(with e: NSEvent) {
         window?.makeFirstResponder(self)
-        beginPress(e, tool: (eraserTip || buttonErasing) ? .eraser : tool)
+        let p = location(e)
+        if eraserTip || buttonErasing {
+            beginPress(e, tool: .eraser)
+            return
+        }
+        // ⌥-click picks a colour with any tool.
+        if e.modifierFlags.contains(.option) && tool != .crop {
+            pickColor(at: p, thenReturn: tool == .eyedropper)
+            return
+        }
+        switch tool {
+        case .pen, .pencil, .eraser, .spray: beginPress(e, tool: tool)
+        case .line, .arrow, .shape: beginShape(at: p)
+        case .crop: beginCrop(at: p)
+        case .fill: floodFill(at: p)
+        case .eyedropper: pickColor(at: p, thenReturn: true)
+        case .text: beginText(at: p)
+        }
     }
 
-    override func mouseDragged(with e: NSEvent) { addSample(e) }
-    override func mouseUp(with e: NSEvent) { endPress() }
+    override func mouseDragged(with e: NSEvent) {
+        if activeTool != nil {
+            addSample(e)
+        } else if previewShape != nil {
+            updateShape(e)
+        } else if let start = dragStart, tool == .crop {
+            updateCrop(from: start, to: location(e))
+        }
+    }
 
-    // Pen barrel buttons arrive as right / middle clicks: hold one to erase.
+    override func mouseUp(with e: NSEvent) {
+        if activeTool != nil {
+            endPress()
+        } else if previewShape != nil {
+            updateShape(e)
+            commitShape()
+        } else if dragStart != nil, tool == .crop {
+            commitCrop()
+        }
+    }
+
+    // Pen barrel buttons arrive as right / middle clicks: hold one to erase, whatever the tool.
     override func rightMouseDown(with e: NSEvent) { beginButtonErase(e) }
     override func rightMouseDragged(with e: NSEvent) { addSample(e) }
     override func rightMouseUp(with e: NSEvent) { endButtonErase() }
@@ -233,6 +366,8 @@ final class CanvasView: NSView {
     override func otherMouseUp(with e: NSEvent) { endButtonErase() }
 
     private func beginButtonErase(_ e: NSEvent) {
+        commitText()
+        cancelDrag()
         window?.makeFirstResponder(self)
         buttonErasing = true
         updateCursor()
@@ -257,6 +392,294 @@ final class CanvasView: NSView {
         }
     }
 
+    private func dirty(_ r: CGRect) {
+        guard !r.isNull else { return }
+        setNeedsDisplay(r.intersection(bounds))
+    }
+
+    /// Draws an item into the bitmap and adds it to the undo list.
+    private func commit(_ item: CanvasItem) {
+        ensureBitmap()
+        if let ctx = bitmap {
+            dirty(render(item, in: ctx, clip: drawableRect))
+        }
+        items.append(item)
+        redoItems.removeAll()
+        changeCount += 1
+        onContentChange?()
+    }
+
+    // MARK: Freehand (pen, pencil, eraser, spray)
+
+    private func beginPress(_ e: NSEvent, tool t: Tool) {
+        if current != nil { endStroke() }
+        activeTool = t
+        addSample(e)
+        if t == .spray { startSprayTimer() }
+    }
+
+    private func addSample(_ e: NSEvent) {
+        guard activeTool != nil else { return }
+        let p = pressure(e)
+        // Pen lifted off the surface while a barrel button is still held: stop drawing until it
+        // touches down again. This keeps "hold button to erase" from erasing while hovering.
+        if isTablet(e) && p <= 0 {
+            endStroke()
+            lastSample = nil
+            return
+        }
+        add(StrokePoint(location: location(e), pressure: p))
+    }
+
+    private func add(_ pt: StrokePoint) {
+        guard let t = activeTool else { return }
+        lastSample = pt
+        ensureBitmap()
+        guard let ctx = bitmap else { return }
+
+        if let s = current {
+            if t != .spray, let last = s.points.last,
+               hypot(last.location.x - pt.location.x, last.location.y - pt.location.y) < 0.4 {
+                return
+            }
+            s.points.append(pt)
+            let index = s.points.count - 1
+            dirty(clipped(ctx) { BrushRenderer.renderSegment(s, index: index, in: ctx) })
+        } else {
+            let s = Stroke(tool: t, color: srgbColor, size: sizes[t] ?? t.defaultSize,
+                           seed: UInt64.random(in: 0...UInt64.max))
+            s.points.append(pt)
+            current = s
+            dirty(clipped(ctx) { BrushRenderer.renderSegment(s, index: 0, in: ctx) })
+        }
+    }
+
+    /// Keeps spraying while the pen is held still.
+    private func startSprayTimer() {
+        sprayTimer?.invalidate()
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            guard let self, self.activeTool == .spray, self.current != nil, let last = self.lastSample else { return }
+            self.add(last)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        sprayTimer = timer
+    }
+
+    private func endPress() {
+        sprayTimer?.invalidate()
+        sprayTimer = nil
+        endStroke()
+        activeTool = nil
+        lastSample = nil
+    }
+
+    private func endStroke() {
+        guard let s = current else { return }
+        current = nil
+        if let ctx = bitmap {
+            dirty(clipped(ctx) { BrushRenderer.renderEnd(s, in: ctx) })
+        }
+        items.append(.stroke(s))
+        redoItems.removeAll()
+        changeCount += 1
+        onContentChange?()
+    }
+
+    // MARK: Line, arrow, shapes
+
+    private func beginShape(at p: CGPoint) {
+        let kind: ShapeKind
+        switch tool {
+        case .line: kind = .line
+        case .arrow: kind = .arrow
+        default: kind = shapeKind
+        }
+        dragStart = p
+        previewShape = ShapeItem(kind: kind, start: p, end: p, color: srgbColor, width: currentSize,
+                                 fillStyle: fillStyle, arrowHeads: arrowHeads)
+        previewDirty = .null
+    }
+
+    private func updateShape(_ e: NSEvent) {
+        guard var s = previewShape, let start = dragStart else { return }
+        s.end = constrained(from: start, to: location(e), kind: s.kind, shift: e.modifierFlags.contains(.shift))
+        previewShape = s
+        let r = ShapeRenderer.bounds(s)
+        dirty(r.union(previewDirty))
+        previewDirty = r
+    }
+
+    private func commitShape() {
+        guard let s = previewShape else { return }
+        previewShape = nil
+        dragStart = nil
+        dirty(previewDirty)
+        previewDirty = .null
+        guard hypot(s.end.x - s.start.x, s.end.y - s.start.y) >= 2 else { return }
+        commit(.shape(s))
+    }
+
+    /// ⇧ snaps lines to 45° steps and makes shapes square.
+    private func constrained(from a: CGPoint, to b: CGPoint, kind: ShapeKind, shift: Bool) -> CGPoint {
+        guard shift else { return b }
+        let dx = b.x - a.x, dy = b.y - a.y
+        if kind == .line || kind == .arrow {
+            let len = hypot(dx, dy)
+            let step = CGFloat.pi / 4
+            let angle = (atan2(dy, dx) / step).rounded() * step
+            return CGPoint(x: a.x + cos(angle) * len, y: a.y + sin(angle) * len)
+        }
+        let side = max(abs(dx), abs(dy))
+        return CGPoint(x: a.x + (dx < 0 ? -side : side), y: a.y + (dy < 0 ? -side : side))
+    }
+
+    /// Esc during a drag, or a change of tool.
+    private func cancelDrag() {
+        guard dragStart != nil || previewShape != nil || cropRect != nil else { return }
+        dragStart = nil
+        previewShape = nil
+        previewDirty = .null
+        cropRect = nil
+        needsDisplay = true
+    }
+
+    // MARK: Crop
+
+    private func beginCrop(at p: CGPoint) {
+        dragStart = p
+        cropRect = nil
+    }
+
+    private func updateCrop(from a: CGPoint, to b: CGPoint) {
+        let r = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+            .intersection(pageRect)
+        cropRect = r.isNull ? nil : r
+        needsDisplay = true
+    }
+
+    private func commitCrop() {
+        let r = cropRect.map { $0.integral.intersection(pageRect.integral) }
+        cropRect = nil
+        dragStart = nil
+        needsDisplay = true
+        guard let r, !r.isNull, r.width >= 4, r.height >= 4 else { return }
+        items.append(.crop(r))
+        redoItems.removeAll()
+        contentReplaced()
+        tool = lastDrawingTool
+    }
+
+    // MARK: Fill and eye dropper
+
+    private func floodFill(at p: CGPoint) {
+        ensureBitmap()
+        guard let ctx = bitmap, pageRect.contains(p) else { return }
+        let s = bitmapScale
+        let sx = Int(p.x * s), sy = Int(p.y * s)
+
+        // Filling with the colour that's already there does nothing.
+        if let seed = FloodFill.pixel(in: ctx, x: sx, y: sy), let c = color.usingColorSpace(.sRGB) {
+            func near(_ v: UInt8, _ f: CGFloat) -> Bool { abs(Int(v) - Int((f * 255).rounded())) <= 1 }
+            if near(seed.r, c.redComponent) && near(seed.g, c.greenComponent) && near(seed.b, c.blueComponent) {
+                return
+            }
+        }
+
+        let page = pageRect.intersection(CGRect(origin: .zero, size: bitmapSize))
+        let limit = CGRect(x: page.minX * s, y: page.minY * s, width: page.width * s, height: page.height * s)
+        guard let m = FloodFill.mask(in: ctx, seedX: sx, seedY: sy, limit: limit,
+                                     tolerance: fillTolerance.value) else { return }
+        let rect = CGRect(x: m.pixelRect.minX / s, y: m.pixelRect.minY / s,
+                          width: m.pixelRect.width / s, height: m.pixelRect.height / s)
+        commit(.fill(FillItem(mask: m.image, rect: rect, color: srgbColor)))
+    }
+
+    private func pickColor(at p: CGPoint, thenReturn: Bool) {
+        ensureBitmap()
+        guard let ctx = bitmap, pageRect.contains(p),
+              let px = FloodFill.pixel(in: ctx, x: Int(p.x * bitmapScale), y: Int(p.y * bitmapScale))
+        else { return }
+        color = NSColor(srgbRed: CGFloat(px.r) / 255, green: CGFloat(px.g) / 255, blue: CGFloat(px.b) / 255, alpha: 1)
+        if thenReturn { tool = lastDrawingTool }
+    }
+
+    // MARK: Text
+
+    private func beginText(at p: CGPoint) {
+        let tv = TextEditorView(frame: NSRect(origin: p, size: NSSize(width: 6, height: 20)))
+        tv.onCommit = { [weak self] in self?.commitText() }
+        tv.onCancel = { [weak self] in self?.cancelText() }
+        tv.isRichText = false
+        tv.importsGraphics = false
+        tv.allowsUndo = true
+        tv.drawsBackground = false
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isAutomaticTextReplacementEnabled = false
+        tv.textContainerInset = .zero
+        tv.textContainer?.lineFragmentPadding = 0
+        tv.isHorizontallyResizable = true
+        tv.isVerticallyResizable = true
+        tv.textContainer?.widthTracksTextView = false
+        tv.textContainer?.heightTracksTextView = false
+        let huge = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainer?.containerSize = huge
+        tv.maxSize = huge
+        tv.delegate = self
+        textEditor = tv
+        addSubview(tv)
+        updateEditorStyle()
+        window?.makeFirstResponder(tv)
+        onStateChange?()
+    }
+
+    private func updateEditorStyle() {
+        guard let tv = textEditor else { return }
+        let font = textStyle.font
+        tv.font = font
+        tv.textColor = color
+        tv.insertionPointColor = color
+        tv.typingAttributes = [.font: font, .foregroundColor: color]
+        let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
+        tv.minSize = NSSize(width: 6, height: ceil(lineHeight))
+        tv.sizeToFit()
+        needsDisplay = true
+    }
+
+    func textDidChange(_ notification: Notification) {
+        textEditor?.sizeToFit()
+        needsDisplay = true
+    }
+
+    /// Turns the text being typed into part of the drawing.
+    func commitText() {
+        guard let tv = textEditor else { return }
+        let string = tv.string
+        let origin = tv.frame.origin
+        removeEditor()
+        guard !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        commit(.text(TextItem(string: string, style: textStyle, color: srgbColor, origin: origin)))
+    }
+
+    private func cancelText() {
+        removeEditor()
+    }
+
+    private func removeEditor() {
+        guard let tv = textEditor else { return }
+        textEditor = nil
+        let hadFocus = window?.firstResponder === tv
+        tv.removeFromSuperview()
+        if hadFocus { window?.makeFirstResponder(self) }
+        needsDisplay = true
+        onStateChange?()
+    }
+
+    private func finishPendingWork() {
+        commitText()
+        cancelDrag()
+    }
+
     // MARK: - Keyboard (tablet express keys send these)
 
     override func keyDown(with e: NSEvent) {
@@ -265,14 +688,21 @@ final class CanvasView: NSView {
             super.keyDown(with: e)
             return
         }
+        if e.keyCode == 53 { // Esc
+            cancelDrag()
+            return
+        }
         switch key {
-        case "b": tool = .pen
-        case "n": tool = .pencil
         case "e": toggleEraser()
         case "x": swapPenPencil()
         case "[": adjustSize(smaller: true)
         case "]": adjustSize(smaller: false)
-        default: super.keyDown(with: e)
+        default:
+            if let t = Tool.allCases.first(where: { $0.shortcut == key }) {
+                tool = t
+            } else {
+                super.keyDown(with: e)
+            }
         }
     }
 
@@ -287,24 +717,35 @@ final class CanvasView: NSView {
     }
 
     func adjustSize(smaller: Bool) {
+        if tool == .text {
+            let s = textStyle.size
+            textStyle.size = min(max(smaller ? min(s - 1, s / 1.2) : max(s + 1, s * 1.2), 6), 300).rounded()
+            return
+        }
         let s = currentSize
         currentSize = smaller ? min(s - 1, s / 1.25) : max(s + 1, s * 1.25)
     }
 
     func undo() {
-        guard current == nil, let last = items.popLast() else { NSSound.beep(); return }
+        // Undo while typing throws the text away.
+        if textEditor != nil {
+            cancelText()
+            return
+        }
+        guard !isBusy, let last = items.popLast() else { NSSound.beep(); return }
         redoItems.append(last)
         contentReplaced()
     }
 
     func redo() {
-        guard current == nil, let next = redoItems.popLast() else { NSSound.beep(); return }
+        guard !isBusy, textEditor == nil, let next = redoItems.popLast() else { NSSound.beep(); return }
         items.append(next)
         contentReplaced()
     }
 
     func clearCanvas() {
-        guard current == nil, hasContent else { return }
+        cancelText()
+        guard !isBusy, hasContent || pageSize != nil else { return }
         items.append(.clear)
         redoItems.removeAll()
         contentReplaced()
@@ -319,12 +760,13 @@ final class CanvasView: NSView {
 
     // MARK: - Export
 
-    /// The visible drawing flattened onto white, at full screen resolution.
+    /// The drawing (the cropped page, or the visible view) flattened onto white, at full screen resolution.
     func flattenedImage() -> CGImage? {
         ensureBitmap()
         guard let bmp = bitmap, let img = bmp.makeImage() else { return nil }
-        let w = min(img.width, max(1, Int((bounds.width * bitmapScale).rounded())))
-        let h = min(img.height, max(1, Int((bounds.height * bitmapScale).rounded())))
+        let page = pageSize ?? bounds.size
+        let w = min(img.width, max(1, Int((page.width * bitmapScale).rounded())))
+        let h = min(img.height, max(1, Int((page.height * bitmapScale).rounded())))
         let rect = CGRect(x: 0, y: 0, width: w, height: h)
         guard let crop = img.cropping(to: rect),
               let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -338,6 +780,7 @@ final class CanvasView: NSView {
     }
 
     func pngData() -> Data? {
+        commitText()
         guard let img = flattenedImage() else { return nil }
         let rep = NSBitmapImageRep(cgImage: img)
         let scale = bitmapScale > 0 ? bitmapScale : 1
@@ -356,9 +799,24 @@ final class CanvasView: NSView {
         onStateChange?()
     }
 
-    /// An outline of the brush at its full-pressure size.
     private func updateCursor() {
         let t = hoverTool
+        switch t {
+        case .pen, .pencil, .eraser, .spray: brushCursor = brushOutline(for: t)
+        case .line, .arrow, .shape, .crop: brushCursor = .crosshair
+        case .text: brushCursor = .iBeam
+        case .fill: brushCursor = Icons.fillCursor
+        case .eyedropper: brushCursor = Icons.eyedropperCursor
+        }
+        window?.invalidateCursorRects(for: self)
+        if let win = window, win.isKeyWindow,
+           bounds.contains(convert(win.mouseLocationOutsideOfEventStream, from: nil)) {
+            brushCursor.set()
+        }
+    }
+
+    /// An outline of the brush at its full-pressure size.
+    private func brushOutline(for t: Tool) -> NSCursor {
         let w = BrushRenderer.width(tool: t, size: sizes[t] ?? t.defaultSize, pressure: 1)
         let d = min(max(w, 4), 160)
         let side = (d + 4).rounded(.up)
@@ -367,6 +825,9 @@ final class CanvasView: NSView {
             if t == .eraser {
                 NSColor(srgbRed: 1, green: 0.4, blue: 0.5, alpha: 0.25).setFill()
                 circle.fill()
+            }
+            if t == .spray {
+                circle.setLineDash([3, 2], count: 2, phase: 0)
             }
             circle.lineWidth = 2.5
             NSColor.white.withAlphaComponent(0.9).setStroke()
@@ -379,15 +840,28 @@ final class CanvasView: NSView {
             dot.fill()
             return true
         }
-        brushCursor = NSCursor(image: img, hotSpot: NSPoint(x: side / 2, y: side / 2))
-        window?.invalidateCursorRects(for: self)
-        if let win = window, win.isKeyWindow,
-           bounds.contains(convert(win.mouseLocationOutsideOfEventStream, from: nil)) {
-            brushCursor.set()
-        }
+        return NSCursor(image: img, hotSpot: NSPoint(x: side / 2, y: side / 2))
     }
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: brushCursor)
+    }
+}
+
+/// The box you type into with the Text tool. Esc cancels, ⌘Return finishes.
+final class TextEditorView: NSTextView {
+    var onCommit: (() -> Void)?
+    var onCancel: (() -> Void)?
+
+    override func keyDown(with e: NSEvent) {
+        if e.keyCode == 53 {
+            onCancel?()
+            return
+        }
+        if (e.keyCode == 36 || e.keyCode == 76) && e.modifierFlags.contains(.command) {
+            onCommit?()
+            return
+        }
+        super.keyDown(with: e)
     }
 }
