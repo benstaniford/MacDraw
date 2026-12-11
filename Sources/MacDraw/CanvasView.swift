@@ -224,10 +224,13 @@ final class CanvasView: NSView, NSTextViewDelegate {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.white.setFill()
-        dirtyRect.fill()
-        ensureBitmap()
+        // From the macOS 14 SDK views no longer clip to their bounds, and dirtyRect and the bitmap
+        // (grown with slack) can reach past them, painting white over the toolbars. Clip ourselves.
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.clip(to: bounds)
+        NSColor.white.setFill()
+        dirtyRect.intersection(bounds).fill()
+        ensureBitmap()
         if let bmp = bitmap, let img = bmp.makeImage() {
             ctx.saveGState()
             ctx.translateBy(x: 0, y: bitmapSize.height)

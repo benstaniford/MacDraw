@@ -33,6 +33,26 @@ final class WindowLayoutTests: XCTestCase {
         XCTAssertEqual(canvas.frame.width, 1200 - ToolPalette.width - 1, accuracy: 1)
     }
 
+    /// The canvas once painted white over the whole window, hiding the toolbars.
+    func testCanvasDoesNotPaintOutsideItsBounds() throws {
+        let (window, canvas, _) = makeWindow(width: 1200, height: 780)
+        let content = try XCTUnwrap(window.contentView)
+        let rep = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+        content.cacheDisplay(in: content.bounds, to: rep)
+
+        func isWhite(_ x: Int, _ y: Int) -> Bool {
+            guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+            return c.alphaComponent > 0.99 && c.redComponent > 0.99 && c.greenComponent > 0.99 && c.blueComponent > 0.99
+        }
+        let scale = CGFloat(rep.pixelsHigh) / content.bounds.height
+        let canvasMid = canvas.convert(NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), to: nil)
+        XCTAssertTrue(isWhite(Int(canvasMid.x * scale), Int((content.bounds.height - canvasMid.y) * scale)),
+                      "canvas itself should be white")
+        // The status bar strip along the bottom (an empty view here) must not be painted white.
+        let statusY = Int((content.bounds.height - 10) * scale)
+        XCTAssertFalse(isWhite(Int(600 * scale), statusY), "canvas painted over the status bar")
+    }
+
     func testTopBarFitsTheMinimumWindowWidth() {
         let (window, _, _) = makeWindow(width: 980, height: 480)
         XCTAssertEqual(window.contentLayoutRect.width, 980, accuracy: 1, "top bar forced the window wider")
