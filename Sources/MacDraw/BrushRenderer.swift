@@ -171,7 +171,8 @@ enum BrushRenderer {
         let radius = max(2, s.size / 2)
         let p = min(max(pt.pressure, 0.05), 1)
         // Mix the index in, so each sample's stream isn't the last one's shifted by a step.
-        var rng = SplitMix64(state: SplitMix64(state: s.seed ^ (UInt64(i) &* 0xD1B5_4A32_D192_ED03)).next())
+        var mixer = SplitMix64(state: s.seed ^ (UInt64(i) &* 0xD1B5_4A32_D192_ED03))
+        var rng = SplitMix64(state: mixer.next())
         let count = max(2, Int(((4 + s.size * 0.5) * (0.25 + 0.75 * p)).rounded()))
         let dot = max(0.5, s.size * 0.025)
 
