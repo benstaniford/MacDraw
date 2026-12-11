@@ -76,12 +76,16 @@ enum BrushRenderer {
         return draw(pc, stroke: s, seedIndex: s.points.count, isDot: false, in: ctx)
     }
 
+    /// Replays a whole stroke at its opacity. (The piece-by-piece calls above draw at full strength;
+    /// the canvas lays a live see-through stroke over the drawing itself.)
     static func render(_ s: Stroke, in ctx: CGContext, finished: Bool) {
-        for i in s.points.indices {
-            renderSegment(s, index: i, in: ctx)
-        }
-        if finished {
-            renderEnd(s, in: ctx)
+        ctx.withOpacity(s.opacity, in: s.bounds) {
+            for i in s.points.indices {
+                renderSegment(s, index: i, in: ctx)
+            }
+            if finished {
+                renderEnd(s, in: ctx)
+            }
         }
     }
 

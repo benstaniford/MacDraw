@@ -33,6 +33,17 @@ final class CanvasView: NSView, NSTextViewDelegate {
         set { sizes[tool] = min(max(newValue, 1), 200) }
     }
 
+    static let opacityRange: ClosedRange<CGFloat> = 0.05...1
+
+    /// How solid new paint is, for the tools where `usesOpacity`: 0.05 (faint) to 1 (solid).
+    var opacity: CGFloat = 1 {
+        didSet {
+            opacity = min(max(opacity, Self.opacityRange.lowerBound), Self.opacityRange.upperBound)
+            updateEditorStyle()
+            stateChanged()
+        }
+    }
+
     var shapeKind: ShapeKind = .rectangle { didSet { stateChanged() } }
     var fillStyle: FillStyle = .outline { didSet { stateChanged() } }
     var arrowHeads: ArrowHeads = .end { didSet { stateChanged() } }
@@ -108,6 +119,11 @@ final class CanvasView: NSView, NSTextViewDelegate {
     private var bitmapSize: CGSize = .zero // in points
     private var bitmapScale: CGFloat = 0
 
+    /// A see-through stroke is drawn here at full strength while it's being made, and laid over the
+    /// bitmap at its opacity, so its overlapping pieces don't build up. Merged into the bitmap at the end.
+    private var strokeLayer: CGContext?
+    private var strokeLayerDirty = CGRect.null
+
     private var eraserTip = false
     private var buttonErasing = false
     private var brushCursor = NSCursor.crosshair
@@ -143,21 +159,44 @@ final class CanvasView: NSView, NSTextViewDelegate {
 
         let pw = max(1, Int((target.width * scale).rounded(.up)))
         let ph = max(1, Int((target.height * scale).rounded(.up)))
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        else { return }
-
-        // Same top-left, y-down point coordinates as this (flipped) view.
-        ctx.translateBy(x: 0, y: CGFloat(ph))
-        ctx.scaleBy(x: scale, y: -scale)
-        ctx.setShouldAntialias(true)
-        ctx.setAllowsAntialiasing(true)
+        guard let ctx = Self.makeContext(pixelWidth: pw, pixelHeight: ph, scale: scale) else { return }
 
         bitmap = ctx
         bitmapScale = scale
         bitmapSize = CGSize(width: CGFloat(pw) / scale, height: CGFloat(ph) / scale)
         replay()
+    }
+
+    /// A clear bitmap with the same top-left, y-down point coordinates as this (flipped) view.
+    private static func makeContext(pixelWidth pw: Int, pixelHeight ph: Int, scale: CGFloat) -> CGContext? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        ctx.translateBy(x: 0, y: CGFloat(ph))
+        ctx.scaleBy(x: scale, y: -scale)
+        ctx.setShouldAntialias(true)
+        ctx.setAllowsAntialiasing(true)
+        return ctx
+    }
+
+    /// Starts a fresh stroke layer the size of the bitmap.
+    private func makeStrokeLayer() -> CGContext? {
+        guard let bmp = bitmap else { return nil }
+        strokeLayer = Self.makeContext(pixelWidth: bmp.width, pixelHeight: bmp.height, scale: bitmapScale)
+        strokeLayerDirty = .null
+        return strokeLayer
+    }
+
+    /// Draws a whole-bitmap-sized image (a snapshot of the bitmap or stroke layer) into a y-down context.
+    private func drawBitmapImage(_ img: CGImage, in ctx: CGContext, alpha: CGFloat = 1) {
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: bitmapSize.height)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.interpolationQuality = .none
+        ctx.setAlpha(alpha)
+        ctx.draw(img, in: CGRect(origin: .zero, size: bitmapSize))
+        ctx.restoreGState()
     }
 
     private func replay() {
@@ -178,7 +217,13 @@ final class CanvasView: NSView, NSTextViewDelegate {
             }
         }
         if let c = current {
-            clipped(ctx) { BrushRenderer.render(c, in: ctx, finished: false) }
+            if c.opacity < 1, let layer = makeStrokeLayer() {
+                clipped(layer) { BrushRenderer.render(c.solid, in: layer, finished: false) }
+                strokeLayerDirty = c.bounds
+            } else {
+                strokeLayer = nil
+                clipped(ctx) { BrushRenderer.render(c, in: ctx, finished: false) }
+            }
         }
     }
 
@@ -232,12 +277,10 @@ final class CanvasView: NSView, NSTextViewDelegate {
         dirtyRect.intersection(bounds).fill()
         ensureBitmap()
         if let bmp = bitmap, let img = bmp.makeImage() {
-            ctx.saveGState()
-            ctx.translateBy(x: 0, y: bitmapSize.height)
-            ctx.scaleBy(x: 1, y: -1)
-            ctx.interpolationQuality = .none
-            ctx.draw(img, in: CGRect(origin: .zero, size: bitmapSize))
-            ctx.restoreGState()
+            drawBitmapImage(img, in: ctx)
+        }
+        if let layer = strokeLayer, let c = current, let img = layer.makeImage() {
+            drawBitmapImage(img, in: ctx, alpha: c.opacity)
         }
 
         // After a crop, grey out the area beyond the drawing.
@@ -446,15 +489,25 @@ final class CanvasView: NSView, NSTextViewDelegate {
                 return
             }
             s.points.append(pt)
-            let index = s.points.count - 1
-            dirty(clipped(ctx) { BrushRenderer.renderSegment(s, index: index, in: ctx) })
+            drawLive(s, index: s.points.count - 1, into: ctx)
         } else {
             let s = Stroke(tool: t, color: srgbColor, size: sizes[t] ?? t.defaultSize,
-                           seed: UInt64.random(in: 0...UInt64.max))
+                           seed: UInt64.random(in: 0...UInt64.max), opacity: t.usesOpacity ? opacity : 1)
             s.points.append(pt)
             current = s
-            dirty(clipped(ctx) { BrushRenderer.renderSegment(s, index: 0, in: ctx) })
+            strokeLayer = nil
+            if s.opacity < 1 { _ = makeStrokeLayer() }
+            drawLive(s, index: 0, into: ctx)
         }
+    }
+
+    /// Draws the piece of the live stroke that point `index` adds: into the stroke layer if it's
+    /// see-through, otherwise straight into the bitmap.
+    private func drawLive(_ s: Stroke, index: Int, into ctx: CGContext) {
+        let target = strokeLayer ?? ctx
+        let r = clipped(target) { BrushRenderer.renderSegment(s, index: index, in: target) }
+        if strokeLayer != nil { strokeLayerDirty = strokeLayerDirty.union(r) }
+        dirty(r)
     }
 
     /// Keeps spraying while the pen is held still.
@@ -480,8 +533,16 @@ final class CanvasView: NSView, NSTextViewDelegate {
         guard let s = current else { return }
         current = nil
         if let ctx = bitmap {
-            dirty(clipped(ctx) { BrushRenderer.renderEnd(s, in: ctx) })
+            if let layer = strokeLayer {
+                let r = clipped(layer) { BrushRenderer.renderEnd(s, in: layer) }
+                if let img = layer.makeImage() { drawBitmapImage(img, in: ctx, alpha: s.opacity) }
+                dirty(strokeLayerDirty.union(r))
+            } else {
+                dirty(clipped(ctx) { BrushRenderer.renderEnd(s, in: ctx) })
+            }
         }
+        strokeLayer = nil
+        strokeLayerDirty = .null
         items.append(.stroke(s))
         redoItems.removeAll()
         changeCount += 1
@@ -499,7 +560,7 @@ final class CanvasView: NSView, NSTextViewDelegate {
         }
         dragStart = p
         previewShape = ShapeItem(kind: kind, start: p, end: p, color: srgbColor, width: currentSize,
-                                 fillStyle: fillStyle, arrowHeads: arrowHeads)
+                                 fillStyle: fillStyle, arrowHeads: arrowHeads, opacity: opacity)
         previewDirty = .null
     }
 
@@ -594,7 +655,7 @@ final class CanvasView: NSView, NSTextViewDelegate {
                                      tolerance: fillTolerance.value) else { return }
         let rect = CGRect(x: m.pixelRect.minX / s, y: m.pixelRect.minY / s,
                           width: m.pixelRect.width / s, height: m.pixelRect.height / s)
-        commit(.fill(FillItem(mask: m.image, rect: rect, color: srgbColor)))
+        commit(.fill(FillItem(mask: m.image, rect: rect, color: srgbColor.copy(alpha: opacity) ?? srgbColor)))
     }
 
     private func pickColor(at p: CGPoint, thenReturn: Bool) {
@@ -640,9 +701,10 @@ final class CanvasView: NSView, NSTextViewDelegate {
         guard let tv = textEditor else { return }
         let font = textStyle.font
         tv.font = font
-        tv.textColor = color
+        let ink = color.withAlphaComponent(opacity)
+        tv.textColor = ink
         tv.insertionPointColor = color
-        tv.typingAttributes = [.font: font, .foregroundColor: color]
+        tv.typingAttributes = [.font: font, .foregroundColor: ink]
         let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
         tv.minSize = NSSize(width: 6, height: ceil(lineHeight))
         tv.sizeToFit()
@@ -661,7 +723,8 @@ final class CanvasView: NSView, NSTextViewDelegate {
         let origin = tv.frame.origin
         removeEditor()
         guard !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        commit(.text(TextItem(string: string, style: textStyle, color: srgbColor, origin: origin)))
+        commit(.text(TextItem(string: string, style: textStyle, color: srgbColor.copy(alpha: opacity) ?? srgbColor,
+                              origin: origin)))
     }
 
     private func cancelText() {
@@ -700,6 +763,9 @@ final class CanvasView: NSView, NSTextViewDelegate {
         case "x": swapPenPencil()
         case "[": adjustSize(smaller: true)
         case "]": adjustSize(smaller: false)
+        case "1", "2", "3", "4", "5", "6", "7", "8", "9", "0":
+            // As in other paint programs: 1 is 10% opacity, … 9 is 90%, 0 is solid.
+            opacity = key == "0" ? 1 : CGFloat(Int(key) ?? 10) / 10
         default:
             if let t = Tool.allCases.first(where: { $0.shortcut == key }) {
                 tool = t
