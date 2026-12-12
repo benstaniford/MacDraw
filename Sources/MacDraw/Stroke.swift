@@ -2,7 +2,7 @@ import AppKit
 
 enum Tool: Int, CaseIterable {
     // Raw values of the first three are stored in user defaults (size.N), so keep them.
-    case pen = 0, pencil, eraser, spray, fill, eyedropper, line, arrow, shape, text, crop
+    case pen = 0, pencil, eraser, spray, fill, eyedropper, line, arrow, shape, text, crop, select
 
     var name: String {
         switch self {
@@ -17,6 +17,7 @@ enum Tool: Int, CaseIterable {
         case .shape: return "Shapes"
         case .text: return "Text"
         case .crop: return "Crop"
+        case .select: return "Select"
         }
     }
 
@@ -35,6 +36,7 @@ enum Tool: Int, CaseIterable {
         case .shape: return "r"
         case .text: return "t"
         case .crop: return "c"
+        case .select: return "m"
         }
     }
 
@@ -50,6 +52,7 @@ enum Tool: Int, CaseIterable {
         case .shape: return "square.on.circle"
         case .text: return "textformat"
         case .crop: return "crop"
+        case .select: return "rectangle.dashed"
         case .spray, .fill: return nil
         }
     }
@@ -60,8 +63,8 @@ enum Tool: Int, CaseIterable {
     var usesOpacity: Bool { [.pen, .pencil, .spray, .fill, .line, .arrow, .shape, .text].contains(self) }
     /// Freehand painting tools, where paint can build up during a stroke.
     var usesFlow: Bool { [.pen, .pencil, .spray].contains(self) }
-    /// One-off tools (eraser toggle, eye dropper, crop) hand back to the last tool like this.
-    var isReturnTarget: Bool { ![.eraser, .eyedropper, .crop].contains(self) }
+    /// One-off tools (eraser toggle, eye dropper, crop, select) hand back to the last tool like this.
+    var isReturnTarget: Bool { ![.eraser, .eyedropper, .crop, .select].contains(self) }
     /// Tools worth starting with at the next launch.
     var isRestorable: Bool { [.pen, .pencil, .spray, .line, .arrow, .shape].contains(self) }
 
@@ -86,6 +89,7 @@ enum Tool: Int, CaseIterable {
         case .shape: return "drag to draw · hold ⇧ for a square or circle"
         case .text: return "click to type · ⌘↩ or click away to finish · Esc cancels"
         case .crop: return "drag around the part to keep · ⌘Z undoes"
+        case .select: return "drag to select · drag it to move, handles to scale (⇧ keeps shape) · ⌫ deletes · Esc drops"
         }
     }
 }
@@ -205,6 +209,8 @@ enum CanvasItem {
     case fill(FillItem)
     /// A picture pasted, dropped or opened.
     case image(ImageItem)
+    /// Part of the drawing lifted with the Select tool and put down elsewhere, scaled, or deleted.
+    case move(MoveItem)
     /// Keep only this rect (in points), moved to the top left.
     case crop(CGRect)
     case clear

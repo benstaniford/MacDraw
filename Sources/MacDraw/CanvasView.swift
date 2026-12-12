@@ -74,8 +74,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// Goes up on every change to the drawing; used to tell whether it has been saved.
     private(set) var changeCount = 0
 
-    var canUndo: Bool { !isBusy && (!items.isEmpty || textEditor != nil) }
-    var canRedo: Bool { !isBusy && !redoItems.isEmpty }
+    var canUndo: Bool { !isBusy && (!items.isEmpty || textEditor != nil || selection != nil) }
+    var canRedo: Bool { !isBusy && selection == nil && !redoItems.isEmpty }
 
     /// True if anything has been drawn since the last clear.
     var hasContent: Bool {
@@ -140,7 +140,15 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private var textEditor: TextEditorView?
     var isEditingText: Bool { textEditor != nil }
 
-    private var isBusy: Bool { current != nil || dragStart != nil }
+    /// What the Select tool has lifted, floating until dropped.
+    private(set) var selection: FloatingSelection?
+    var hasSelection: Bool { selection != nil }
+    /// A Select-tool drag around the area to lift.
+    private var marquee: CGRect?
+    /// Dragging the floating selection: by a handle to scale it, or by its middle to move it.
+    private var selectionDrag: (handle: SelectionHandle?, start: CGPoint, rect: CGRect)?
+
+    private var isBusy: Bool { current != nil || dragStart != nil || selectionDrag != nil }
 
     /// Space is held: dragging scrolls the view instead of drawing.
     private(set) var isSpacePanning = false
@@ -254,6 +262,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 render(item, in: ctx, clip: clip)
             }
         }
+        if let sel = selection {
+            clipped(ctx) { ctx.clear(sel.source) }
+        }
         if let c = current {
             if c.needsLayer, let layer = makeStrokeLayer() {
                 clipped(layer) { BrushRenderer.render(c.solid, in: layer, finished: false) }
@@ -278,6 +289,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case .text(let t): return TextRenderer.render(t, in: ctx)
         case .fill(let f): return FloodFill.render(f, in: ctx)
         case .image(let i): return ImageRenderer.render(i, in: ctx)
+        case .move(let m): return SelectionRenderer.render(m, in: ctx)
         case .crop, .clear: return .null
         }
     }
@@ -321,6 +333,12 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         if let layer = strokeLayer, let c = current, let img = layer.makeImage() {
             drawBitmapImage(img, in: ctx, alpha: c.opacity)
         }
+        if let sel = selection {
+            ctx.saveGState()
+            ctx.clip(to: pageRect)
+            SelectionRenderer.draw(sel.image, in: sel.rect, ctx: ctx)
+            ctx.restoreGState()
+        }
 
         // After a crop, or zoomed out, grey out the area beyond the drawing.
         let page = pageRect
@@ -353,10 +371,37 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             ctx.restoreGState()
         }
 
+        if let r = marquee {
+            dashedBox(r.insetBy(dx: 0.5, dy: 0.5), in: ctx)
+        }
+
+        if let sel = selection {
+            dashedBox(sel.rect, in: ctx)
+            if selectionDrag == nil {
+                let side = handleRadius * 1.4
+                ctx.saveGState()
+                ctx.setLineWidth(1 / zoomScale)
+                for h in SelectionHandle.allCases {
+                    let c = h.point(on: sel.rect)
+                    let box = CGRect(x: c.x - side / 2, y: c.y - side / 2, width: side, height: side)
+                    ctx.setFillColor(NSColor.white.cgColor)
+                    ctx.fill(box)
+                    ctx.setStrokeColor(NSColor(white: 0.25, alpha: 1).cgColor)
+                    ctx.stroke(box)
+                }
+                ctx.restoreGState()
+            }
+        }
+
         if let tv = textEditor {
             dashedBox(tv.frame.insetBy(dx: -3, dy: -2), in: ctx)
         }
     }
+
+    private var zoomScale: CGFloat { enclosingScrollView?.magnification ?? 1 }
+
+    /// How near a handle a click must be to grab it, in points: the same on screen at any zoom.
+    private var handleRadius: CGFloat { 5 / zoomScale }
 
     private func dashedBox(_ r: CGRect, in ctx: CGContext) {
         ctx.saveGState()
@@ -465,7 +510,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             return
         }
         // ⌥-click picks a colour with any tool.
-        if e.modifierFlags.contains(.option) && tool != .crop {
+        if e.modifierFlags.contains(.option) && tool != .crop && tool != .select {
             pickColor(at: p, thenReturn: tool == .eyedropper)
             return
         }
@@ -473,6 +518,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case .pen, .pencil, .eraser, .spray: beginPress(e, tool: tool)
         case .line, .arrow, .shape: beginShape(at: p)
         case .crop: beginCrop(at: p)
+        case .select: beginSelect(at: p)
         case .fill: floodFill(at: p)
         case .eyedropper: pickColor(at: p, thenReturn: true)
         case .text: beginText(at: p)
@@ -488,6 +534,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             updateShape(e)
         } else if let start = dragStart, tool == .crop {
             updateCrop(from: start, to: location(e))
+        } else if selectionDrag != nil {
+            updateSelectionDrag(to: location(e), keepAspect: e.modifierFlags.contains(.shift))
+        } else if let start = dragStart, tool == .select {
+            updateMarquee(from: start, to: location(e))
         }
     }
 
@@ -503,6 +553,12 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             commitShape()
         } else if dragStart != nil, tool == .crop {
             commitCrop()
+        } else if selectionDrag != nil {
+            updateSelectionDrag(to: location(e), keepAspect: e.modifierFlags.contains(.shift))
+            endSelectionDrag()
+        } else if let start = dragStart, tool == .select {
+            updateMarquee(from: start, to: location(e))
+            liftMarquee()
         }
     }
 
@@ -515,8 +571,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     override func otherMouseUp(with e: NSEvent) { endButtonErase() }
 
     private func beginButtonErase(_ e: NSEvent) {
-        commitText()
-        cancelDrag()
+        finishPendingWork()
         window?.makeFirstResponder(self)
         buttonErasing = true
         updateCursor()
@@ -561,6 +616,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     // MARK: Freehand (pen, pencil, eraser, spray)
 
     private func beginPress(_ e: NSEvent, tool t: Tool) {
+        dropSelection()
         if current != nil { endStroke() }
         activeTool = t
         addSample(e)
@@ -712,11 +768,17 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     /// Esc during a drag, or a change of tool.
     private func cancelDrag() {
-        guard dragStart != nil || previewShape != nil || cropRect != nil else { return }
+        if let d = selectionDrag {
+            selection?.rect = d.rect
+            selectionDrag = nil
+            needsDisplay = true
+        }
+        guard dragStart != nil || previewShape != nil || cropRect != nil || marquee != nil else { return }
         dragStart = nil
         previewShape = nil
         previewDirty = .null
         cropRect = nil
+        marquee = nil
         needsDisplay = true
     }
 
@@ -744,6 +806,135 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         redoItems.removeAll()
         contentReplaced()
         tool = lastDrawingTool
+    }
+
+    // MARK: Select and move
+
+    private func beginSelect(at p: CGPoint) {
+        if let sel = selection {
+            if let h = SelectionHandle.hit(p, on: sel.rect, radius: handleRadius) {
+                selectionDrag = (handle: h, start: p, rect: sel.rect)
+                needsDisplay = true
+                return
+            }
+            if sel.rect.contains(p) {
+                selectionDrag = (handle: nil, start: p, rect: sel.rect)
+                NSCursor.closedHand.set()
+                needsDisplay = true
+                return
+            }
+            // Clicking away puts it down; dragging away also starts a new selection.
+            dropSelection()
+        }
+        dragStart = p
+        marquee = nil
+    }
+
+    private func updateMarquee(from a: CGPoint, to b: CGPoint) {
+        let r = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+            .intersection(pageRect)
+        marquee = r.isNull ? nil : r
+        needsDisplay = true
+    }
+
+    /// Lifts what's inside the marquee off the drawing.
+    private func liftMarquee() {
+        let r = marquee.map { $0.integral.intersection(pageRect.integral) }
+        marquee = nil
+        dragStart = nil
+        needsDisplay = true
+        guard let r, !r.isNull, r.width >= 2, r.height >= 2 else { return }
+        selectArea(r)
+    }
+
+    /// Lifts `r` (in points) off the drawing so it can be moved, scaled or deleted.
+    func selectArea(_ r: CGRect) {
+        finishPendingWork()
+        ensureBitmap()
+        guard let ctx = bitmap, !isBusy else { return }
+        let s = bitmapScale
+        let px = CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s).integral
+        guard let piece = ctx.makeImage()?.cropping(to: px) else { return }
+        selection = FloatingSelection(image: piece, source: r, rect: r)
+        clipped(ctx) { ctx.clear(r) }
+        needsDisplay = true
+        onStateChange?()
+    }
+
+    private func updateSelectionDrag(to p: CGPoint, keepAspect: Bool) {
+        guard let d = selectionDrag, selection != nil else { return }
+        if let h = d.handle {
+            selection?.rect = h.resize(d.rect, to: p, keepAspect: keepAspect)
+        } else {
+            let dx = (p.x - d.start.x).rounded(), dy = (p.y - d.start.y).rounded()
+            selection?.rect = d.rect.offsetBy(dx: dx, dy: dy)
+        }
+        needsDisplay = true
+    }
+
+    private func endSelectionDrag() {
+        selectionDrag = nil
+        needsDisplay = true
+        updateCursor()
+    }
+
+    /// Moves the selection by whole points (the arrow keys).
+    func nudgeSelection(dx: CGFloat, dy: CGFloat) {
+        guard let sel = selection, selectionDrag == nil else { return }
+        selection?.rect = sel.rect.offsetBy(dx: dx, dy: dy)
+        needsDisplay = true
+    }
+
+    /// Puts the selection down where it is now: one undo step, or none if it didn't move.
+    func dropSelection() {
+        guard let sel = selection else { return }
+        selectionDrag = nil
+        selection = nil
+        if sel.isUnchanged {
+            replay()
+            needsDisplay = true
+        } else {
+            commit(.move(MoveItem(image: sel.image, source: sel.source, destination: sel.rect)))
+        }
+        onStateChange?()
+    }
+
+    /// Clears what's selected from the drawing: one undo step.
+    func deleteSelection() {
+        guard let sel = selection else { return }
+        selectionDrag = nil
+        selection = nil
+        commit(.move(MoveItem(image: sel.image, source: sel.source, destination: nil)))
+        onStateChange?()
+    }
+
+    /// Forgets the selection and puts the drawing back as it was.
+    private func discardSelection() {
+        guard selection != nil else { return }
+        selectionDrag = nil
+        selection = nil
+        replay()
+        needsDisplay = true
+        onStateChange?()
+    }
+
+    /// The selection as it looks now (scaled if it has been), at screen resolution.
+    func selectionImage() -> CGImage? {
+        guard let sel = selection else { return nil }
+        let s = bitmapScale > 0 ? bitmapScale : 1
+        let pw = max(1, Int((sel.rect.width * s).rounded())), ph = max(1, Int((sel.rect.height * s).rounded()))
+        guard let ctx = Self.makeContext(pixelWidth: pw, pixelHeight: ph, scale: s) else { return nil }
+        SelectionRenderer.draw(sel.image, in: CGRect(origin: .zero, size: sel.rect.size), ctx: ctx)
+        return ctx.makeImage()
+    }
+
+    /// The selection as PNG, for the clipboard.
+    func selectionPNGData() -> Data? {
+        guard let img = selectionImage() else { return nil }
+        let rep = NSBitmapImageRep(cgImage: img)
+        let scale = bitmapScale > 0 ? bitmapScale : 1
+        rep.size = NSSize(width: CGFloat(img.width) / scale, height: CGFloat(img.height) / scale)
+        return rep.representation(using: .png, properties: [:])
     }
 
     // MARK: Fill and eye dropper
@@ -857,6 +1048,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private func finishPendingWork() {
         commitText()
         cancelDrag()
+        dropSelection()
     }
 
     // MARK: - Keyboard (tablet express keys send these)
@@ -876,8 +1068,22 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             return
         }
         if e.keyCode == 53 { // Esc
+            if selectionDrag == nil && dragStart == nil { dropSelection() }
             cancelDrag()
             return
+        }
+        if selection != nil {
+            switch e.keyCode {
+            case 51, 117: // Delete, Forward Delete
+                deleteSelection()
+                return
+            case 123, 124, 125, 126: // arrows: nudge, ⇧ for 10 points
+                let step: CGFloat = e.modifierFlags.contains(.shift) ? 10 : 1
+                let d: [UInt16: (CGFloat, CGFloat)] = [123: (-step, 0), 124: (step, 0), 125: (0, step), 126: (0, -step)]
+                if let v = d[e.keyCode] { nudgeSelection(dx: v.0, dy: v.1) }
+                return
+            default: break
+            }
         }
         if e.keyCode == 49 { // Space: hold and drag to scroll
             if !isSpacePanning && !isBusy {
@@ -938,19 +1144,28 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             cancelText()
             return
         }
+        // Undo while something is lifted puts it back where it was.
+        if selection != nil && !isBusy {
+            discardSelection()
+            return
+        }
         guard !isBusy, let last = items.popLast() else { NSSound.beep(); return }
         redoItems.append(last)
         contentReplaced()
     }
 
     func redo() {
-        guard !isBusy, textEditor == nil, let next = redoItems.popLast() else { NSSound.beep(); return }
+        guard !isBusy, textEditor == nil, selection == nil, let next = redoItems.popLast() else {
+            NSSound.beep()
+            return
+        }
         items.append(next)
         contentReplaced()
     }
 
     func clearCanvas() {
         cancelText()
+        discardSelection()
         guard !isBusy, hasContent || pageSize != nil else { return }
         items.append(.clear)
         redoItems.removeAll()
@@ -994,9 +1209,37 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         if !pasteImage(from: .general) { NSSound.beep() }
     }
 
+    /// Edit > Cut (⌘X): copies the selection, then clears it from the drawing.
+    @objc func cut(_ sender: Any?) {
+        guard copySelection(to: .general) else { NSSound.beep(); return }
+        deleteSelection()
+    }
+
+    /// Puts the selection on `pb` as a picture. False if nothing is selected.
+    @discardableResult
+    func copySelection(to pb: NSPasteboard) -> Bool {
+        guard let data = selectionPNGData() else { return false }
+        Self.writePNG(data, to: pb)
+        return true
+    }
+
+    /// Replaces what's on `pb` with a picture, as PNG and TIFF for apps that want either.
+    static func writePNG(_ data: Data, to pb: NSPasteboard) {
+        let item = NSPasteboardItem()
+        item.setData(data, forType: .png)
+        if let tiff = NSImage(data: data)?.tiffRepresentation {
+            item.setData(tiff, forType: .tiff)
+        }
+        pb.clearContents()
+        pb.writeObjects([item])
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(paste(_:)) {
             return !isBusy && ImageImport.canRead(.general)
+        }
+        if menuItem.action == #selector(cut(_:)) {
+            return !isBusy && selection != nil
         }
         return true
     }
@@ -1066,6 +1309,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     func pngData() -> Data? {
         commitText()
+        dropSelection()
         guard let img = flattenedImage() else { return nil }
         let rep = NSBitmapImageRep(cgImage: img)
         let scale = bitmapScale > 0 ? bitmapScale : 1
@@ -1091,7 +1335,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         } else {
             switch t {
             case .pen, .pencil, .eraser, .spray: brushCursor = brushOutline(for: t)
-            case .line, .arrow, .shape, .crop: brushCursor = .crosshair
+            case .line, .arrow, .shape, .crop, .select: brushCursor = .crosshair
             case .text: brushCursor = .iBeam
             case .fill: brushCursor = Icons.fillCursor
             case .eyedropper: brushCursor = Icons.eyedropperCursor
