@@ -880,8 +880,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     /// Moves the selection by whole points (the arrow keys).
     func nudgeSelection(dx: CGFloat, dy: CGFloat) {
-        guard selection != nil, selectionDrag == nil else { return }
-        selection?.rect = selection!.rect.offsetBy(dx: dx, dy: dy)
+        guard let sel = selection, selectionDrag == nil else { return }
+        selection?.rect = sel.rect.offsetBy(dx: dx, dy: dy)
         needsDisplay = true
     }
 
