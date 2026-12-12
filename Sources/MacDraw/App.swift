@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private var window: NSWindow!
     private let canvas = CanvasView()
+    private lazy var scrollView = CanvasScrollView(canvas: canvas)
     private let dragTile = DragTile()
     private let palette = ToolPalette()
     private var topBar: TopBar!
@@ -121,7 +122,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self.canvas.pencilKind = kind
             self.choose(.pencil)
         }
-        Self.layOut(content: content, bar: topBar.view, palette: palette, canvas: canvas, status: makeStatusBar())
+        scrollView.onZoomChange = { [weak self] in self?.syncControls() }
+        Self.layOut(content: content, bar: topBar.view, palette: palette, canvas: scrollView, status: makeStatusBar())
     }
 
     /// Top bar, then palette | canvas, then status bar, with separator lines between.
@@ -247,6 +249,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         tools.addItem(item("Thicker    ]", #selector(largerBrush(_:))))
         addSubmenu(tools, title: "Tools", to: main)
 
+        let view = NSMenu(title: "View")
+        view.addItem(item("Zoom In", #selector(zoomIn(_:)), "+"))
+        // ⌘= as well, so zooming in doesn't need shift on most keyboards.
+        let zoomInAlt = item("Zoom In", #selector(zoomIn(_:)), "=")
+        zoomInAlt.isHidden = true
+        zoomInAlt.allowsKeyEquivalentWhenHidden = true
+        view.addItem(zoomInAlt)
+        view.addItem(item("Zoom Out", #selector(zoomOut(_:)), "-"))
+        view.addItem(item("Actual Size", #selector(actualSize(_:)), "0"))
+        view.addItem(item("Zoom to Fit", #selector(zoomToFit(_:)), "9"))
+        addSubmenu(view, title: "View", to: main)
+
         let windowMenu = NSMenu(title: "Window")
         windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
@@ -302,6 +316,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc private func swapTools(_ sender: Any?) { canvas.swapPenPencil() }
+    @objc private func zoomIn(_ sender: Any?) { scrollView.zoomIn() }
+    @objc private func zoomOut(_ sender: Any?) { scrollView.zoomOut() }
+    @objc private func actualSize(_ sender: Any?) { scrollView.actualSize() }
+    @objc private func zoomToFit(_ sender: Any?) { scrollView.zoomToFit() }
     @objc private func smallerBrush(_ sender: Any?) { canvas.adjustSize(smaller: true) }
     @objc private func largerBrush(_ sender: Any?) { canvas.adjustSize(smaller: false) }
     @objc func undoAction(_ sender: Any?) { canvas.undo(); focusCanvas() }
@@ -331,6 +349,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         if t.usesFlow && canvas.flow < 1 {
             status += " · \(Int((canvas.flow * 100).rounded()))% flow"
+        }
+        let zoom = scrollView.magnification
+        if abs(zoom - 1) > 0.001 {
+            status += " · \(Int((zoom * 100).rounded()))% zoom"
         }
         statusLabel.stringValue = status + "  —  " + t.hint
         saveSettings()

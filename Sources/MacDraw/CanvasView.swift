@@ -100,9 +100,17 @@ final class CanvasView: NSView, NSTextViewDelegate {
         return nil
     }
 
+    /// What the window shows at 100% zoom: the drawing's size until it is cropped.
+    private var viewportSize: CGSize {
+        if let clip = enclosingScrollView?.contentView, clip.frame.width > 0, clip.frame.height > 0 {
+            return clip.frame.size
+        }
+        return bounds.size
+    }
+
     /// The part of the view that is the drawing.
-    private var pageRect: CGRect {
-        pageSize.map { CGRect(origin: .zero, size: $0) } ?? bounds
+    var pageRect: CGRect {
+        CGRect(origin: .zero, size: pageSize ?? viewportSize)
     }
 
     /// Where drawing may land in the bitmap: the page after a crop, or all of it before one.
@@ -128,6 +136,11 @@ final class CanvasView: NSView, NSTextViewDelegate {
     var isEditingText: Bool { textEditor != nil }
 
     private var isBusy: Bool { current != nil || dragStart != nil }
+
+    /// Space is held: dragging scrolls the view instead of drawing.
+    private(set) var isSpacePanning = false
+    /// Where a space-drag started, in window points, and the scroll position then.
+    private var panStart: (location: CGPoint, origin: CGPoint)?
 
     private var bitmap: CGContext?
     private var bitmapSize: CGSize = .zero // in points
@@ -160,7 +173,9 @@ final class CanvasView: NSView, NSTextViewDelegate {
 
     private func ensureBitmap() {
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        let fits = bounds.width <= bitmapSize.width && bounds.height <= bitmapSize.height
+        // Only the page needs pixels: zoomed out, the view is far bigger than the drawing.
+        let need = pageRect.size
+        let fits = need.width <= bitmapSize.width && need.height <= bitmapSize.height
         if bitmap != nil && scale == bitmapScale && fits { return }
 
         // Never shrink, so making the window smaller never loses drawing. Grow with some slack so a
@@ -168,8 +183,8 @@ final class CanvasView: NSView, NSTextViewDelegate {
         let sameScale = bitmap != nil && scale == bitmapScale
         let slack: CGFloat = sameScale ? 200 : 0
         let target = CGSize(
-            width: bounds.width > bitmapSize.width ? bounds.width + slack : bitmapSize.width,
-            height: bounds.height > bitmapSize.height ? bounds.height + slack : bitmapSize.height)
+            width: need.width > bitmapSize.width ? need.width + slack : bitmapSize.width,
+            height: need.height > bitmapSize.height ? need.height + slack : bitmapSize.height)
 
         let pw = max(1, Int((target.width * scale).rounded(.up)))
         let ph = max(1, Int((target.height * scale).rounded(.up)))
@@ -297,9 +312,9 @@ final class CanvasView: NSView, NSTextViewDelegate {
             drawBitmapImage(img, in: ctx, alpha: c.opacity)
         }
 
-        // After a crop, grey out the area beyond the drawing.
-        if let size = pageSize {
-            let page = CGRect(origin: .zero, size: size)
+        // After a crop, or zoomed out, grey out the area beyond the drawing.
+        let page = pageRect
+        if pageSize != nil || page.size != bounds.size {
             ctx.saveGState()
             ctx.addRect(bounds)
             ctx.addRect(page)
@@ -352,7 +367,60 @@ final class CanvasView: NSView, NSTextViewDelegate {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let win = window {
+            // Space's key-up goes elsewhere if the window loses focus mid-pan: stop panning then.
+            NotificationCenter.default.addObserver(self, selector: #selector(stopSpacePanning),
+                                                   name: NSWindow.didResignKeyNotification, object: win)
+        }
         updateCursor()
+    }
+
+    // MARK: - Zoom and scroll
+
+    /// The window was resized, or the view zoomed or scrolled.
+    func viewportChanged() {
+        updateDocumentSize()
+        updateCursor()
+    }
+
+    /// Sizes the view to the page, or to what's showing if that is bigger (zoomed out), so the
+    /// scroll view can scroll over the page and the page sits top left.
+    func updateDocumentSize() {
+        guard let clip = enclosingScrollView?.contentView else { return }
+        let page = pageRect.size
+        let visible = clip.bounds.size
+        let size = CGSize(width: max(page.width, visible.width), height: max(page.height, visible.height))
+        if frame.size != size {
+            setFrameSize(size)
+            needsDisplay = true
+        }
+    }
+
+    @objc private func stopSpacePanning() {
+        guard isSpacePanning || panStart != nil else { return }
+        isSpacePanning = false
+        panStart = nil
+        updateCursor()
+    }
+
+    private func beginPan(_ e: NSEvent) {
+        guard let clip = enclosingScrollView?.contentView else { return }
+        panStart = (e.locationInWindow, clip.bounds.origin)
+        NSCursor.closedHand.set()
+    }
+
+    private func continuePan(_ e: NSEvent) {
+        guard let start = panStart, let scroll = enclosingScrollView else { return }
+        let clip = scroll.contentView
+        let m = scroll.magnification
+        // Window points are y-up; the clip view is y-down and counts drawing points.
+        let dx = e.locationInWindow.x - start.location.x
+        let dy = e.locationInWindow.y - start.location.y
+        let origin = CGPoint(x: start.origin.x - dx / m, y: start.origin.y + dy / m)
+        let r = clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size))
+        clip.scroll(to: r.origin)
+        scroll.reflectScrolledClipView(clip)
     }
 
     // MARK: - Pen and mouse input
@@ -376,6 +444,10 @@ final class CanvasView: NSView, NSTextViewDelegate {
             return
         }
         window?.makeFirstResponder(self)
+        if isSpacePanning {
+            beginPan(e)
+            return
+        }
         let p = location(e)
         if eraserTip || buttonErasing {
             beginPress(e, tool: .eraser)
@@ -397,7 +469,9 @@ final class CanvasView: NSView, NSTextViewDelegate {
     }
 
     override func mouseDragged(with e: NSEvent) {
-        if activeTool != nil {
+        if panStart != nil {
+            continuePan(e)
+        } else if activeTool != nil {
             addSample(e)
         } else if previewShape != nil {
             updateShape(e)
@@ -407,7 +481,11 @@ final class CanvasView: NSView, NSTextViewDelegate {
     }
 
     override func mouseUp(with e: NSEvent) {
-        if activeTool != nil {
+        if panStart != nil {
+            continuePan(e)
+            panStart = nil
+            updateCursor()
+        } else if activeTool != nil {
             endPress()
         } else if previewShape != nil {
             updateShape(e)
@@ -781,6 +859,13 @@ final class CanvasView: NSView, NSTextViewDelegate {
             cancelDrag()
             return
         }
+        if e.keyCode == 49 { // Space: hold and drag to scroll
+            if !isSpacePanning && !isBusy {
+                isSpacePanning = true
+                updateCursor()
+            }
+            return
+        }
         switch key {
         case "e": toggleEraser()
         case "x": swapPenPencil()
@@ -796,6 +881,15 @@ final class CanvasView: NSView, NSTextViewDelegate {
                 super.keyDown(with: e)
             }
         }
+    }
+
+    override func keyUp(with e: NSEvent) {
+        if e.keyCode == 49 {
+            isSpacePanning = false
+            if panStart == nil { updateCursor() }
+            return
+        }
+        super.keyUp(with: e)
     }
 
     // MARK: - Actions
@@ -845,6 +939,7 @@ final class CanvasView: NSView, NSTextViewDelegate {
 
     private func contentReplaced() {
         changeCount += 1
+        updateDocumentSize()
         replay()
         needsDisplay = true
         onContentChange?()
@@ -856,7 +951,7 @@ final class CanvasView: NSView, NSTextViewDelegate {
     func flattenedImage() -> CGImage? {
         ensureBitmap()
         guard let bmp = bitmap, let img = bmp.makeImage() else { return nil }
-        let page = pageSize ?? bounds.size
+        let page = pageRect.size
         let w = min(img.width, max(1, Int((page.width * bitmapScale).rounded())))
         let h = min(img.height, max(1, Int((page.height * bitmapScale).rounded())))
         let rect = CGRect(x: 0, y: 0, width: w, height: h)
@@ -893,12 +988,16 @@ final class CanvasView: NSView, NSTextViewDelegate {
 
     private func updateCursor() {
         let t = hoverTool
-        switch t {
-        case .pen, .pencil, .eraser, .spray: brushCursor = brushOutline(for: t)
-        case .line, .arrow, .shape, .crop: brushCursor = .crosshair
-        case .text: brushCursor = .iBeam
-        case .fill: brushCursor = Icons.fillCursor
-        case .eyedropper: brushCursor = Icons.eyedropperCursor
+        if isSpacePanning {
+            brushCursor = .openHand
+        } else {
+            switch t {
+            case .pen, .pencil, .eraser, .spray: brushCursor = brushOutline(for: t)
+            case .line, .arrow, .shape, .crop: brushCursor = .crosshair
+            case .text: brushCursor = .iBeam
+            case .fill: brushCursor = Icons.fillCursor
+            case .eyedropper: brushCursor = Icons.eyedropperCursor
+            }
         }
         window?.invalidateCursorRects(for: self)
         if let win = window, win.isKeyWindow,
@@ -910,7 +1009,9 @@ final class CanvasView: NSView, NSTextViewDelegate {
     /// An outline of the brush at its full-pressure size.
     private func brushOutline(for t: Tool) -> NSCursor {
         let w = BrushRenderer.width(tool: t, size: sizes[t] ?? t.defaultSize, pressure: 1)
-        let d = min(max(w, 4), 160)
+        // Drawn at the size the brush appears on screen, zoom included.
+        let zoom = enclosingScrollView?.magnification ?? 1
+        let d = min(max(w * zoom, 4), 160)
         let side = (d + 4).rounded(.up)
         let img = NSImage(size: NSSize(width: side, height: side), flipped: false) { _ in
             let circle = NSBezierPath(ovalIn: NSRect(x: (side - d) / 2, y: (side - d) / 2, width: d, height: d))
@@ -936,7 +1037,7 @@ final class CanvasView: NSView, NSTextViewDelegate {
     }
 
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: brushCursor)
+        addCursorRect(visibleRect, cursor: brushCursor)
     }
 }
 
