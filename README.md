@@ -9,6 +9,7 @@ A small, native macOS drawing app made for graphics tablets. Written in Swift an
 - **Hold a pen button to erase**, and let go to go back to drawing
 - **⌘S saves instantly** to `~/GraphicsTab` as `drawing-0001.png`, `drawing-0002.png`, … (the folder is created if it's missing)
 - **Drag the thumbnail** in the toolbar into Microsoft Teams, OneNote or Finder, or press **⌘C** and paste
+- **Mark up a screenshot**: paste it with **⌘V**, drop a PNG/JPEG on the window, or open one with **⌘O**
 
 ## Install
 
@@ -55,6 +56,8 @@ Esc cancels a shape or crop while you're dragging. Holding a pen button erases w
 | `⌘S` | Quick save to `~/GraphicsTab` |
 | `⇧⌘S` | Save As… (dialog opens in `~/GraphicsTab`) |
 | `⌘C` | Copy the drawing as an image |
+| `⌘V` | Paste an image onto the drawing (can be undone) |
+| `⌘O` | Open an image as a new drawing (starts in `~/GraphicsTab`) |
 | `⇧⌘O` | Open the `~/GraphicsTab` folder |
 
 Each tool remembers its own thickness. Your tool, colour, opacity, thicknesses, shape and font choices are kept between launches. After a crop, saving, copying and dragging all use the cropped picture.

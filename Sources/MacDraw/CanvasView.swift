@@ -2,7 +2,7 @@ import AppKit
 
 /// The drawing surface. Items are drawn into an offscreen bitmap as they are made; the bitmap is
 /// rebuilt from the list of items on undo, resize or a change of screen resolution.
-final class CanvasView: NSView, NSTextViewDelegate {
+final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// Tool, colour, size or tool options changed.
     var onStateChange: (() -> Void)?
     /// The drawing changed (item added, undo, redo, clear, crop).
@@ -94,6 +94,7 @@ final class CanvasView: NSView, NSTextViewDelegate {
             switch item {
             case .clear: return nil
             case .crop(let r): return r.size
+            case .image(let i): return i.pageSize
             default: continue
             }
         }
@@ -241,6 +242,10 @@ final class CanvasView: NSView, NSTextViewDelegate {
             case .crop(let r):
                 applyCrop(r, in: ctx)
                 clip = CGRect(origin: .zero, size: r.size)
+            case .image(let i):
+                if i.replacesDrawing { ctx.clear(all) }
+                clip = CGRect(origin: .zero, size: i.pageSize)
+                render(item, in: ctx, clip: clip)
             default:
                 render(item, in: ctx, clip: clip)
             }
@@ -268,6 +273,7 @@ final class CanvasView: NSView, NSTextViewDelegate {
         case .shape(let s): return ShapeRenderer.render(s, in: ctx)
         case .text(let t): return TextRenderer.render(t, in: ctx)
         case .fill(let f): return FloodFill.render(f, in: ctx)
+        case .image(let i): return ImageRenderer.render(i, in: ctx)
         case .crop, .clear: return .null
         }
     }
@@ -367,6 +373,7 @@ final class CanvasView: NSView, NSTextViewDelegate {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        registerForDraggedTypes([.fileURL, .png, .tiff])
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         if let win = window {
             // Space's key-up goes elsewhere if the window loses focus mid-pan: stop panning then.
@@ -937,9 +944,87 @@ final class CanvasView: NSView, NSTextViewDelegate {
         contentReplaced()
     }
 
+    // MARK: - Pictures
+
+    /// Puts a picture at the top left. On top of the drawing, growing the page to fit it if
+    /// needed; or, with `replacing`, as a new drawing the size of the picture. One undo step.
+    func placeImage(_ image: CGImage, replacing: Bool) {
+        finishPendingWork()
+        guard !isBusy else { NSSound.beep(); return }
+        ensureBitmap()
+        let size = ImageImport.pointSize(pixelWidth: image.width, pixelHeight: image.height,
+                                         scale: bitmapScale)
+        let page: CGSize
+        if replacing || !hasContent {
+            page = size
+        } else {
+            let current = pageRect.size
+            page = CGSize(width: max(current.width, size.width), height: max(current.height, size.height))
+        }
+        items.append(.image(ImageItem(image: image, rect: CGRect(origin: .zero, size: size),
+                                      pageSize: page, replacesDrawing: replacing)))
+        redoItems.removeAll()
+        contentReplaced()
+        showWholePage()
+    }
+
+    /// Pastes or drops the picture on `pb`. False if there isn't one.
+    @discardableResult
+    func pasteImage(from pb: NSPasteboard) -> Bool {
+        guard let image = ImageImport.image(from: pb) else { return false }
+        placeImage(image, replacing: false)
+        return true
+    }
+
+    /// Edit > Paste (⌘V) when the canvas, not a text box, has the keyboard.
+    @objc func paste(_ sender: Any?) {
+        if !pasteImage(from: .general) { NSSound.beep() }
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(paste(_:)) {
+            return !isBusy && ImageImport.canRead(.general)
+        }
+        return true
+    }
+
+    /// Zooms out to fit a page bigger than the window, otherwise scrolls to its top left.
+    private func showWholePage() {
+        guard let scroll = enclosingScrollView as? CanvasScrollView else { return }
+        let visible = scroll.contentView.bounds.size
+        if pageRect.width > visible.width || pageRect.height > visible.height {
+            scroll.zoomToFit()
+        } else {
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+
+    // MARK: Drag and drop
+
+    /// Drops from this app (the toolbar's drawing thumbnail) are ignored.
+    private func acceptsDrop(_ sender: NSDraggingInfo) -> Bool {
+        sender.draggingSource == nil && !isBusy && textEditor == nil
+            && ImageImport.canRead(sender.draggingPasteboard)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        acceptsDrop(sender) ? .copy : []
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        acceptsDrop(sender) ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard acceptsDrop(sender) else { return false }
+        return pasteImage(from: sender.draggingPasteboard)
+    }
+
     private func contentReplaced() {
         changeCount += 1
         updateDocumentSize()
+        ensureBitmap()
         replay()
         needsDisplay = true
         onContentChange?()
