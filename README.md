@@ -47,6 +47,9 @@ Esc cancels a shape or crop while you're dragging. Holding a pen button erases w
 | `X` | Swap pen ↔ pencil |
 | `[` / `]` | Thinner / thicker (smaller / larger font with the Text tool) |
 | `1`–`9` / `0` | Opacity 10–90% / solid (painting tools; not the eraser) |
+| `⌘+` / `⌘−` | Zoom in / out (or pinch) |
+| `⌘0` / `⌘9` | Actual size / zoom to fit |
+| Space-drag | Scroll the view (or scroll with two fingers) |
 | `⌘Z` / `⇧⌘Z` | Undo / redo |
 | `⌘⌫` | Clear canvas (can be undone) |
 | `⌘S` | Quick save to `~/GraphicsTab` |
