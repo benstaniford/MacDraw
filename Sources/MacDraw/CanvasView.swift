@@ -33,6 +33,9 @@ final class CanvasView: NSView, NSTextViewDelegate {
         set { sizes[tool] = min(max(newValue, 1), 200) }
     }
 
+    var penTip: PenTip = .round { didSet { stateChanged() } }
+    var pencilKind: PencilKind = .graphite { didSet { stateChanged() } }
+
     static let opacityRange: ClosedRange<CGFloat> = 0.05...1
 
     /// How solid new paint is, for the tools where `usesOpacity`: 0.05 (faint) to 1 (solid).
@@ -492,7 +495,8 @@ final class CanvasView: NSView, NSTextViewDelegate {
             drawLive(s, index: s.points.count - 1, into: ctx)
         } else {
             let s = Stroke(tool: t, color: srgbColor, size: sizes[t] ?? t.defaultSize,
-                           seed: UInt64.random(in: 0...UInt64.max), opacity: t.usesOpacity ? opacity : 1)
+                           seed: UInt64.random(in: 0...UInt64.max), opacity: t.usesOpacity ? opacity : 1,
+                           penTip: penTip, pencilKind: pencilKind)
             s.points.append(pt)
             current = s
             strokeLayer = nil

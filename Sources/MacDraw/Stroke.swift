@@ -88,6 +88,44 @@ enum Tool: Int, CaseIterable {
     }
 }
 
+/// Shape of the Pen's tip. Nibs are flat, so strokes across them are thick and along them thin.
+enum PenTip: Int, CaseIterable {
+    case round = 0, calligraphy, calligraphyLeft, flatNib
+
+    var name: String {
+        switch self {
+        case .round: return "Round"
+        case .calligraphy: return "Calligraphy ╱"
+        case .calligraphyLeft: return "Calligraphy ╲"
+        case .flatNib: return "Flat Nib"
+        }
+    }
+
+    /// Direction of the flat nib, in radians, in y-down canvas coordinates. Nil for a round tip.
+    var nibAngle: CGFloat? {
+        switch self {
+        case .round: return nil
+        case .calligraphy: return -CGFloat.pi / 4 // runs up and to the right on screen
+        case .calligraphyLeft: return CGFloat.pi / 4
+        case .flatNib: return 0
+        }
+    }
+}
+
+/// What the Pencil draws with.
+enum PencilKind: Int, CaseIterable {
+    case graphite = 0, charcoal, chalk, pastel
+
+    var name: String {
+        switch self {
+        case .graphite: return "Graphite"
+        case .charcoal: return "Charcoal"
+        case .chalk: return "Chalk"
+        case .pastel: return "Pastel"
+        }
+    }
+}
+
 struct StrokePoint {
     var location: CGPoint
     var pressure: CGFloat
@@ -100,19 +138,26 @@ final class Stroke {
     let seed: UInt64
     /// The whole stroke is laid down at this opacity, so where it crosses itself it doesn't darken.
     let opacity: CGFloat
+    /// Only used by the pen.
+    let penTip: PenTip
+    /// Only used by the pencil.
+    let pencilKind: PencilKind
     var points: [StrokePoint] = []
 
-    init(tool: Tool, color: CGColor, size: CGFloat, seed: UInt64, opacity: CGFloat = 1) {
+    init(tool: Tool, color: CGColor, size: CGFloat, seed: UInt64, opacity: CGFloat = 1,
+         penTip: PenTip = .round, pencilKind: PencilKind = .graphite) {
         self.tool = tool
         self.color = color
         self.size = size
         self.seed = seed
         self.opacity = opacity
+        self.penTip = penTip
+        self.pencilKind = pencilKind
     }
 
     /// The same stroke at full strength, for drawing into a layer that is laid down at `opacity`.
     var solid: Stroke {
-        let s = Stroke(tool: tool, color: color, size: size, seed: seed)
+        let s = Stroke(tool: tool, color: color, size: size, seed: seed, penTip: penTip, pencilKind: pencilKind)
         s.points = points
         return s
     }
@@ -122,7 +167,8 @@ final class Stroke {
         guard let first = points.first else { return .null }
         var r = CGRect(origin: first.location, size: .zero)
         for p in points { r = r.union(CGRect(origin: p.location, size: .zero)) }
-        let pad = size + 4
+        // Pastel is 1.6 times the size wide and its streaks reach 0.75 of that from the centre.
+        let pad = size * 1.25 + 4
         return r.insetBy(dx: -pad, dy: -pad)
     }
 }

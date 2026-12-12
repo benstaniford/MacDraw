@@ -121,6 +121,30 @@ final class CanvasToolTests: XCTestCase {
         XCTAssertEqual(canvas.changeCount, 2)
     }
 
+    func testPencilMediumChangesWhatIsDrawn() {
+        canvas.tool = .pencil
+        canvas.currentSize = 10
+        drag((20, 75), (180, 75))
+        let graphite = exported.dataProvider?.data as Data?
+        canvas.undo()
+        canvas.pencilKind = .charcoal
+        drag((20, 75), (180, 75))
+        XCTAssertNotEqual(exported.dataProvider?.data as Data?, graphite)
+    }
+
+    func testPenTipSurvivesUndoReplay() {
+        canvas.tool = .pen
+        canvas.penTip = .calligraphy
+        canvas.currentSize = 10
+        drag((20, 20), (120, 120))
+        let before = exported.dataProvider?.data as Data?
+        canvas.penTip = .round
+        canvas.tool = .line
+        drag((20, 140), (180, 140))
+        canvas.undo() // replays the calligraphy stroke from the list
+        XCTAssertEqual(exported.dataProvider?.data as Data?, before)
+    }
+
     func testSprayPaints() {
         canvas.tool = .spray
         click(100, 75)

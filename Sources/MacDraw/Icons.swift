@@ -73,6 +73,34 @@ enum Icons {
         return img
     }
 
+    /// A short wavy stroke drawn with the real renderer, for menus of pen tips and pencil media.
+    static func brushSample(tip: PenTip) -> NSImage {
+        strokeSample(Stroke(tool: .pen, color: CGColor(gray: 0, alpha: 1), size: 4, seed: 1, penTip: tip))
+    }
+
+    static func pencilSample(kind: PencilKind) -> NSImage {
+        strokeSample(Stroke(tool: .pencil, color: CGColor(gray: 0, alpha: 1), size: 4, seed: 1, pencilKind: kind))
+    }
+
+    private static func strokeSample(_ s: Stroke) -> NSImage {
+        var pts: [StrokePoint] = []
+        for k in 0...20 {
+            let t = CGFloat(k) / 20
+            let x: CGFloat = 6 + 36 * t
+            let y: CGFloat = 9 - 4 * sin(t * 2 * CGFloat.pi)
+            let p: CGFloat = 0.45 + 0.55 * sin(t * CGFloat.pi)
+            pts.append(StrokePoint(location: CGPoint(x: x, y: y), pressure: p))
+        }
+        s.points = pts
+        let img = NSImage(size: NSSize(width: 48, height: 18), flipped: true) { _ in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            BrushRenderer.render(s, in: ctx, finished: true)
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
+
     static func lineSample(width: CGFloat) -> NSImage {
         let img = NSImage(size: NSSize(width: 56, height: 16), flipped: true) { _ in
             NSColor.black.setFill()

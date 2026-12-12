@@ -17,6 +17,26 @@ enum BrushRenderer {
         }
     }
 
+    /// Width for a stroke, taking its pen tip or pencil medium into account. For a nib this is
+    /// the length of the nib.
+    static func width(for s: Stroke, pressure: CGFloat) -> CGFloat {
+        let base = width(tool: s.tool, size: s.size, pressure: pressure)
+        switch s.tool {
+        case .pen where s.penTip != .round:
+            let p = min(max(pressure, 0.02), 1)
+            return max(1, s.size * 1.5 * (0.45 + 0.55 * p))
+        case .pencil:
+            switch s.pencilKind {
+            case .graphite: return base
+            case .charcoal: return base * 1.3
+            case .chalk: return base * 1.4
+            case .pastel: return base * 1.6
+            }
+        default:
+            return base
+        }
+    }
+
     private struct Piece {
         var a: CGPoint, c: CGPoint, b: CGPoint
         var wa: CGFloat, wb: CGFloat
@@ -29,7 +49,7 @@ enum BrushRenderer {
 
     private static func piece(_ s: Stroke, index i: Int) -> Piece {
         let pts = s.points
-        func w(_ k: Int) -> CGFloat { width(tool: s.tool, size: s.size, pressure: pts[k].pressure) }
+        func w(_ k: Int) -> CGFloat { width(for: s, pressure: pts[k].pressure) }
         func p(_ k: Int) -> CGFloat { pts[k].pressure }
 
         if i == 0 {
@@ -54,7 +74,7 @@ enum BrushRenderer {
         let n = s.points.count
         guard n >= 2 else { return nil }
         let pts = s.points
-        func w(_ k: Int) -> CGFloat { width(tool: s.tool, size: s.size, pressure: pts[k].pressure) }
+        func w(_ k: Int) -> CGFloat { width(for: s, pressure: pts[k].pressure) }
         let a = mid(pts[n - 2].location, pts[n - 1].location)
         let b = pts[n - 1].location
         return Piece(a: a, c: mid(a, b), b: b,
@@ -95,11 +115,42 @@ enum BrushRenderer {
                        y: u * u * pc.a.y + 2 * u * t * pc.c.y + t * t * pc.b.y)
     }
 
+    /// Direction of travel along the curve at `t`, as a unit vector.
+    private static func tangent(on pc: Piece, t: CGFloat) -> CGPoint {
+        let dx = 2 * (1 - t) * (pc.c.x - pc.a.x) + 2 * t * (pc.b.x - pc.c.x)
+        let dy = 2 * (1 - t) * (pc.c.y - pc.a.y) + 2 * t * (pc.b.y - pc.c.y)
+        let l = hypot(dx, dy)
+        return l > 0.0001 ? CGPoint(x: dx / l, y: dy / l) : CGPoint(x: 1, y: 0)
+    }
+
+    /// Paper texture, 0...1, fixed to the canvas so overlapping strokes skip the same hollows.
+    /// Smooth value noise, so the hollows are blobs a few points across rather than single pixels.
+    static func tooth(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
+        let cell: CGFloat = 2.5
+        let fx = x / cell, fy = y / cell
+        let ix = floor(fx), iy = floor(fy)
+        func h(_ i: CGFloat, _ j: CGFloat) -> CGFloat {
+            let a = UInt64(bitPattern: Int64(i)), b = UInt64(bitPattern: Int64(j))
+            var r = SplitMix64(state: (a &* 0x9E37_79B9_7F4A_7C15) ^ (b &* 0xC2B2_AE3D_27D4_EB4F))
+            return r.unit()
+        }
+        func smooth(_ t: CGFloat) -> CGFloat { t * t * (3 - 2 * t) }
+        let u = smooth(fx - ix), v = smooth(fy - iy)
+        let top = h(ix, iy) + (h(ix + 1, iy) - h(ix, iy)) * u
+        let bottom = h(ix, iy + 1) + (h(ix + 1, iy + 1) - h(ix, iy + 1)) * u
+        return top + (bottom - top) * v
+    }
+
+    private static func fillDot(_ ctx: CGContext, _ x: CGFloat, _ y: CGFloat, _ r: CGFloat) {
+        ctx.fillEllipse(in: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r))
+    }
+
     private static func draw(_ pc: Piece, stroke s: Stroke, seedIndex: Int, isDot: Bool, in ctx: CGContext) -> CGRect {
         let maxW = max(pc.wa, pc.wb)
         let minX = min(pc.a.x, pc.b.x, pc.c.x), maxX = max(pc.a.x, pc.b.x, pc.c.x)
         let minY = min(pc.a.y, pc.b.y, pc.c.y), maxY = max(pc.a.y, pc.b.y, pc.c.y)
-        let pad = maxW / 2 + 3
+        // Charcoal specks and pastel streaks reach out to about 0.75 of the width.
+        let pad = maxW * 0.75 + 3
         let dirty = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY).insetBy(dx: -pad, dy: -pad)
 
         // Length of the control polygon: an upper bound on the curve length, good enough for step counts.
@@ -109,6 +160,12 @@ enum BrushRenderer {
         defer { ctx.restoreGState() }
 
         switch s.tool {
+        case .pen where s.penTip.nibAngle != nil:
+            drawNib(pc, angle: s.penTip.nibAngle ?? 0, color: s.color, isDot: isDot || len < 0.01, len: len, in: ctx)
+
+        case .pencil where s.pencilKind != .graphite:
+            drawMedium(pc, stroke: s, seedIndex: seedIndex, isDot: isDot, len: len, in: ctx)
+
         case .pen, .eraser:
             ctx.setBlendMode(s.tool == .eraser ? .clear : .normal)
             ctx.setStrokeColor(s.color)
@@ -166,6 +223,131 @@ enum BrushRenderer {
             break
         }
         return dirty
+    }
+
+    /// A flat calligraphy nib held at a fixed angle: each step fills the shape the nib sweeps
+    /// between two points, and outlines it with a hairline so moves along the nib still show
+    /// and neighbouring steps join without seams.
+    private static func drawNib(_ pc: Piece, angle: CGFloat, color: CGColor, isDot: Bool, len: CGFloat,
+                                in ctx: CGContext) {
+        let n = CGPoint(x: cos(angle), y: sin(angle))
+        let hair = max(0.7, min(pc.wa, pc.wb) * 0.1)
+        ctx.setBlendMode(.normal)
+        ctx.setFillColor(color)
+        ctx.setStrokeColor(color)
+        ctx.setLineWidth(hair)
+        ctx.setLineJoin(.round)
+        ctx.setLineCap(.round)
+
+        func ends(_ q: CGPoint, _ w: CGFloat) -> (CGPoint, CGPoint) {
+            let h = max(0, w / 2 - hair / 2)
+            return (CGPoint(x: q.x - n.x * h, y: q.y - n.y * h), CGPoint(x: q.x + n.x * h, y: q.y + n.y * h))
+        }
+
+        if isDot {
+            let (l, r) = ends(pc.a, pc.wa)
+            ctx.move(to: l)
+            ctx.addLine(to: r)
+            ctx.strokePath()
+            return
+        }
+        let steps = max(1, min(32, Int((len / 1.5).rounded(.up))))
+        var prev = pc.a
+        var prevW = pc.wa
+        for k in 1...steps {
+            let t = CGFloat(k) / CGFloat(steps)
+            let q = point(on: pc, t: t)
+            let w = pc.wa + (pc.wb - pc.wa) * t
+            let (l0, r0) = ends(prev, prevW)
+            let (l1, r1) = ends(q, w)
+            ctx.move(to: l0)
+            ctx.addLine(to: r0)
+            ctx.addLine(to: r1)
+            ctx.addLine(to: l1)
+            ctx.closePath()
+            ctx.drawPath(using: .fillStroke)
+            prev = q
+            prevW = w
+        }
+    }
+
+    /// Charcoal, chalk and pastel: seeded dabs and specks along the curve, like graphite but
+    /// each with its own weight and texture.
+    private static func drawMedium(_ pc: Piece, stroke s: Stroke, seedIndex: Int, isDot: Bool, len: CGFloat,
+                                   in ctx: CGContext) {
+        ctx.setBlendMode(.normal)
+        var rng = SplitMix64(state: s.seed &+ UInt64(seedIndex) &* 0x9E37_79B9_7F4A_7C15)
+        let kind = s.pencilKind
+        let spacingFactor: CGFloat = kind == .chalk ? 0.25 : (kind == .pastel ? 0.15 : 0.2)
+        let spacing = max(0.5, min(pc.wa, pc.wb) * spacingFactor)
+        let count = isDot ? 1 : max(1, Int((len / spacing).rounded(.up)))
+        func paint(_ alpha: CGFloat) { ctx.setFillColor(s.color.copy(alpha: min(1, alpha)) ?? s.color) }
+
+        for k in 0..<count {
+            let t: CGFloat = isDot ? 0 : CGFloat(k + 1) / CGFloat(count)
+            let q = point(on: pc, t: t)
+            let w = pc.wa + (pc.wb - pc.wa) * t
+            let pr = min(max(pc.pa + (pc.pb - pc.pa) * t, 0), 1)
+            let r = w / 2
+
+            switch kind {
+            case .charcoal:
+                // Dark, rough-edged smudge with heavy grains thrown out past the edge.
+                let alpha = (0.15 + 0.35 * pr) * (0.5 + 0.5 * rng.unit())
+                paint(alpha)
+                let rx = r * (0.75 + 0.3 * rng.unit()), ry = r * (0.75 + 0.3 * rng.unit())
+                let jx = rng.signed() * r * 0.2, jy = rng.signed() * r * 0.2
+                ctx.fillEllipse(in: CGRect(x: q.x + jx - rx, y: q.y + jy - ry, width: 2 * rx, height: 2 * ry))
+                paint(alpha * 2.5)
+                for _ in 0..<4 {
+                    let ang = rng.unit() * 2 * CGFloat.pi
+                    let d = rng.unit() * r * 1.3
+                    let gr = max(0.4, r * 0.12 * (0.5 + rng.unit()))
+                    let gx = q.x + cos(ang) * d, gy = q.y + sin(ang) * d
+                    if tooth(gx, gy) > 0.3 { fillDot(ctx, gx, gy, gr) }
+                }
+
+            case .chalk:
+                // Dry specks that only catch the raised paper: hollows stay empty.
+                let threshold = 0.65 - 0.35 * pr
+                let specks = min(400, max(4, Int((r * r * 0.8).rounded())))
+                let gr = min(max(0.35, r * 0.1), 0.6)
+                for _ in 0..<specks {
+                    let ang = rng.unit() * 2 * CGFloat.pi
+                    let d = r * 1.05 * rng.unit().squareRoot()
+                    let a = (0.5 + 0.4 * rng.unit()) * (0.5 + 0.5 * pr)
+                    let gx = q.x + cos(ang) * d, gy = q.y + sin(ang) * d
+                    if tooth(gx, gy) > threshold {
+                        paint(a)
+                        fillDot(ctx, gx, gy, gr)
+                    }
+                }
+
+            case .pastel:
+                // Soft, wide, creamy dabs with fine streaks along the direction of travel.
+                let alpha = (0.10 + 0.22 * pr) * (0.7 + 0.3 * rng.unit())
+                paint(alpha)
+                let rr = r * (0.9 + 0.1 * rng.unit())
+                fillDot(ctx, q.x + rng.signed() * r * 0.1, q.y + rng.signed() * r * 0.1, rr)
+                let dir = tangent(on: pc, t: t)
+                let perp = CGPoint(x: -dir.y, y: dir.x)
+                ctx.setLineWidth(max(0.4, r * 0.08))
+                ctx.setLineCap(.round)
+                ctx.setStrokeColor(s.color.copy(alpha: min(1, alpha * 1.5)) ?? s.color)
+                for _ in 0..<2 {
+                    let off = rng.signed() * r * 0.9
+                    let cx = q.x + perp.x * off, cy = q.y + perp.y * off
+                    guard tooth(cx, cy) > 0.2 else { continue }
+                    let h = r * 0.3
+                    ctx.move(to: CGPoint(x: cx - dir.x * h, y: cy - dir.y * h))
+                    ctx.addLine(to: CGPoint(x: cx + dir.x * h, y: cy + dir.y * h))
+                    ctx.strokePath()
+                }
+
+            case .graphite:
+                break
+            }
+        }
     }
 
     /// Spray can: each sample scatters seeded dots over a disc, more of them with more pressure.

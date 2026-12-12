@@ -14,6 +14,8 @@ final class TopBar: NSObject, NSComboBoxDelegate {
     private var opacitySlider: NSSlider!
     private var opacityLabel: NSTextField!
     private var optionGroups: [Tool: NSView] = [:]
+    private var penTipPopup: NSPopUpButton!
+    private var pencilKindPopup: NSPopUpButton!
     private var shapePopup: NSPopUpButton!
     private var fillStylePopup: NSPopUpButton!
     private var arrowPopup: NSPopUpButton!
@@ -115,6 +117,19 @@ final class TopBar: NSObject, NSComboBoxDelegate {
         opacityGroup.spacing = 4
 
         // Options for particular tools.
+        penTipPopup = popup(PenTip.allCases.map { ($0.name, $0.rawValue, Icons.brushSample(tip: $0)) },
+                            action: #selector(penTipPicked(_:)), tip: "Pen tip (or hold the Pen button)")
+        optionGroups[.pen] = group([penTipPopup])
+        pencilKindPopup = popup(PencilKind.allCases.map { ($0.name, $0.rawValue, Icons.pencilSample(kind: $0)) },
+                                action: #selector(pencilKindPicked(_:)), tip: "Pencil medium (or hold the Pencil button)")
+        optionGroups[.pencil] = group([pencilKindPopup])
+        // Just the sample stroke on the button, so the top bar still fits the narrowest window;
+        // the names are in the menu.
+        for p in [penTipPopup!, pencilKindPopup!] {
+            p.imagePosition = .imageOnly
+            p.widthAnchor.constraint(equalToConstant: 84).isActive = true
+        }
+
         shapePopup = popup(ShapeKind.pickable.map { ($0.name, $0.rawValue, Icons.shape($0)) },
                            action: #selector(shapePicked(_:)), tip: "Shape")
         for item in shapePopup.itemArray {
@@ -266,6 +281,8 @@ final class TopBar: NSObject, NSComboBoxDelegate {
         opacityLabel.stringValue = "\(Int((canvas.opacity * 100).rounded()))%"
 
         for (tool, g) in optionGroups { g.isHidden = tool != t }
+        penTipPopup.selectItem(withTag: canvas.penTip.rawValue)
+        pencilKindPopup.selectItem(withTag: canvas.pencilKind.rawValue)
         shapePopup.selectItem(withTag: canvas.shapeKind.rawValue)
         fillStylePopup.selectItem(withTag: canvas.fillStyle.rawValue)
         arrowPopup.selectItem(withTag: canvas.arrowHeads.rawValue)
@@ -311,6 +328,16 @@ final class TopBar: NSObject, NSComboBoxDelegate {
 
     @objc private func sliderChanged(_ sender: NSSlider) {
         canvas.currentSize = CGFloat(sender.doubleValue.rounded())
+    }
+
+    @objc private func penTipPicked(_ sender: NSPopUpButton) {
+        if let tip = PenTip(rawValue: sender.selectedTag()) { canvas.penTip = tip }
+        canvas.takeFocus()
+    }
+
+    @objc private func pencilKindPicked(_ sender: NSPopUpButton) {
+        if let kind = PencilKind(rawValue: sender.selectedTag()) { canvas.pencilKind = kind }
+        canvas.takeFocus()
     }
 
     @objc private func opacityChanged(_ sender: NSSlider) {
