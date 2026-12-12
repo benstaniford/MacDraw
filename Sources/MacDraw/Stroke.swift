@@ -85,9 +85,9 @@ enum Tool: Int, CaseIterable {
         case .eraser: return "press E to go back"
         case .fill: return "click an area to fill it"
         case .eyedropper: return "click to pick a colour (or ⌥-click with any tool)"
-        case .line, .arrow: return "drag to draw · hold ⇧ to snap to 45°"
-        case .shape: return "drag to draw · hold ⇧ for a square or circle"
-        case .text: return "click to type · ⌘↩ or click away to finish · Esc cancels"
+        case .line, .arrow: return "drag to draw · hold ⇧ to snap to 45° · drag it or its ends to change it · Esc fixes it"
+        case .shape: return "drag to draw · hold ⇧ for a square or circle · drag it or its handles to change it · Esc fixes it"
+        case .text: return "click to type · ⌘↩ or click away to finish · click it to retype, drag to move"
         case .crop: return "drag around the part to keep · ⌘Z undoes"
         case .select: return "drag to select · drag it to move, handles to scale (⇧ keeps shape) · ⌫ deletes · Esc drops"
         }
@@ -211,6 +211,8 @@ enum CanvasItem {
     case image(ImageItem)
     /// Part of the drawing lifted with the Select tool and put down elsewhere, scaled, or deleted.
     case move(MoveItem)
+    /// The shape or text placed just before, changed while it was still editable.
+    case edit(EditableItem)
     /// Keep only this rect (in points), moved to the top left.
     case crop(CGRect)
     case clear

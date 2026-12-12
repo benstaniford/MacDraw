@@ -65,7 +65,7 @@ enum ArrowHeads: Int, CaseIterable {
     }
 }
 
-struct ShapeItem {
+struct ShapeItem: Equatable {
     var kind: ShapeKind
     var start: CGPoint
     var end: CGPoint
@@ -102,7 +102,7 @@ struct TextStyle: Equatable {
     }
 }
 
-struct TextItem {
+struct TextItem: Equatable {
     var string: String
     var style: TextStyle
     var color: CGColor
@@ -309,13 +309,19 @@ enum TextRenderer {
         ])
     }
 
+    private static let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+
+    /// The box the text is laid out in, in y-down points.
+    static func frame(_ t: TextItem) -> CGRect {
+        let size = attributed(t).boundingRect(with: NSSize(width: 100_000, height: 100_000), options: options).size
+        return CGRect(origin: t.origin, size: CGSize(width: ceil(size.width) + 2, height: ceil(size.height) + 2))
+    }
+
     /// Draws into a y-down context (the canvas bitmap). Returns the area touched.
     @discardableResult
     static func render(_ t: TextItem, in ctx: CGContext) -> CGRect {
         let s = attributed(t)
-        let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
-        let size = s.boundingRect(with: NSSize(width: 100_000, height: 100_000), options: options).size
-        let rect = CGRect(origin: t.origin, size: CGSize(width: ceil(size.width) + 2, height: ceil(size.height) + 2))
+        let rect = frame(t)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
         s.draw(with: rect, options: options)
