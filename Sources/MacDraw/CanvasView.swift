@@ -20,12 +20,16 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     var color: NSColor = .black {
         didSet {
             updateEditorStyle()
+            restyleLive(.ink)
             stateChanged()
         }
     }
 
     var sizes: [Tool: CGFloat] = Dictionary(uniqueKeysWithValues: Tool.allCases.map { ($0, $0.defaultSize) }) {
-        didSet { stateChanged() }
+        didSet {
+            restyleLive(.width)
+            stateChanged()
+        }
     }
 
     var currentSize: CGFloat {
@@ -43,6 +47,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         didSet {
             opacity = min(max(opacity, Self.opacityRange.lowerBound), Self.opacityRange.upperBound)
             updateEditorStyle()
+            restyleLive(.ink)
             stateChanged()
         }
     }
@@ -58,15 +63,16 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         }
     }
 
-    var shapeKind: ShapeKind = .rectangle { didSet { stateChanged() } }
-    var fillStyle: FillStyle = .outline { didSet { stateChanged() } }
-    var arrowHeads: ArrowHeads = .end { didSet { stateChanged() } }
+    var shapeKind: ShapeKind = .rectangle { didSet { restyleLive(.shapeKind); stateChanged() } }
+    var fillStyle: FillStyle = .outline { didSet { restyleLive(.fillStyle); stateChanged() } }
+    var arrowHeads: ArrowHeads = .end { didSet { restyleLive(.arrowHeads); stateChanged() } }
     var fillTolerance: FillTolerance = .medium { didSet { stateChanged() } }
     /// How much freehand strokes are steadied. Takes effect from the next stroke.
     var smoothing: Smoothing = .off { didSet { stateChanged() } }
     var textStyle: TextStyle = .standard {
         didSet {
             updateEditorStyle()
+            restyleLive(.font)
             stateChanged()
         }
     }
@@ -148,7 +154,19 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// Dragging the floating selection: by a handle to scale it, or by its middle to move it.
     private var selectionDrag: (handle: SelectionHandle?, start: CGPoint, rect: CGRect)?
 
-    private var isBusy: Bool { current != nil || dragStart != nil || selectionDrag != nil }
+    /// Where in `items` the live shape or text is: the last one placed, still editable and drawn
+    /// over the bitmap rather than in it. Only edits to it follow it in the list.
+    private(set) var liveIndex: Int?
+    /// Dragging the live item: by a handle to resize it, or by its middle to move it.
+    private var liveDrag: (handle: LiveHandle?, start: CGPoint, original: EditableItem, moved: Bool)?
+    /// The live item as the drag in progress has it, recorded as an edit when the drag ends.
+    private var liveDragItem: EditableItem?
+    /// The live text is open for typing again.
+    private var reeditingText = false
+    /// The last edit, so a quick run of the same kind is one undo step.
+    private var lastEdit: (kind: LiveEditKind, time: Date)?
+
+    private var isBusy: Bool { current != nil || dragStart != nil || selectionDrag != nil || liveDrag != nil }
 
     /// Space is held: dragging scrolls the view instead of drawing.
     private(set) var isSpacePanning = false
@@ -246,7 +264,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let all = CGRect(origin: .zero, size: bitmapSize)
         ctx.clear(all)
         var clip = all
-        for item in items {
+        var list = CanvasItem.resolved(items)
+        // The live item is drawn over the bitmap until it is finalised.
+        if liveIndex != nil { list.removeLast() }
+        for item in list {
             switch item {
             case .clear:
                 ctx.clear(all)
@@ -290,7 +311,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case .fill(let f): return FloodFill.render(f, in: ctx)
         case .image(let i): return ImageRenderer.render(i, in: ctx)
         case .move(let m): return SelectionRenderer.render(m, in: ctx)
-        case .crop, .clear: return .null
+        case .crop, .clear, .edit: return .null
         }
     }
 
@@ -361,6 +382,19 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             ctx.restoreGState()
         }
 
+        if let e = shownLiveItem {
+            ctx.saveGState()
+            ctx.clip(to: pageRect)
+            e.render(in: ctx)
+            ctx.restoreGState()
+            if e.isLine {
+                if case .shape(let s) = e { dashedLine(from: s.start, to: s.end, in: ctx) }
+            } else {
+                dashedBox(e.frame.insetBy(dx: -3, dy: -3), in: ctx)
+            }
+            if liveDrag == nil { drawHandles(e.handles.map(\.1), in: ctx) }
+        }
+
         if let r = cropRect {
             ctx.saveGState()
             ctx.addRect(pageRect)
@@ -378,18 +412,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         if let sel = selection {
             dashedBox(sel.rect, in: ctx)
             if selectionDrag == nil {
-                let side = handleRadius * 1.4
-                ctx.saveGState()
-                ctx.setLineWidth(1 / zoomScale)
-                for h in SelectionHandle.allCases {
-                    let c = h.point(on: sel.rect)
-                    let box = CGRect(x: c.x - side / 2, y: c.y - side / 2, width: side, height: side)
-                    ctx.setFillColor(NSColor.white.cgColor)
-                    ctx.fill(box)
-                    ctx.setStrokeColor(NSColor(white: 0.25, alpha: 1).cgColor)
-                    ctx.stroke(box)
-                }
-                ctx.restoreGState()
+                drawHandles(SelectionHandle.allCases.map { $0.point(on: sel.rect) }, in: ctx)
             }
         }
 
@@ -411,6 +434,35 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         ctx.setStrokeColor(NSColor(white: 0.25, alpha: 1).cgColor)
         ctx.setLineDash(phase: 0, lengths: [4, 3])
         ctx.stroke(r)
+        ctx.restoreGState()
+    }
+
+    private func dashedLine(from a: CGPoint, to b: CGPoint, in ctx: CGContext) {
+        ctx.saveGState()
+        ctx.setLineWidth(1)
+        let passes: [(NSColor, [CGFloat])] = [(.white, []), (NSColor(white: 0.25, alpha: 1), [4, 3])]
+        for (color, dash) in passes {
+            ctx.setStrokeColor(color.cgColor)
+            ctx.setLineDash(phase: 0, lengths: dash)
+            ctx.move(to: a)
+            ctx.addLine(to: b)
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+    }
+
+    /// Small square grab handles, the same size on screen at any zoom.
+    private func drawHandles(_ points: [CGPoint], in ctx: CGContext) {
+        let side = handleRadius * 1.4
+        ctx.saveGState()
+        ctx.setLineWidth(1 / zoomScale)
+        for c in points {
+            let box = CGRect(x: c.x - side / 2, y: c.y - side / 2, width: side, height: side)
+            ctx.setFillColor(NSColor.white.cgColor)
+            ctx.fill(box)
+            ctx.setStrokeColor(NSColor(white: 0.25, alpha: 1).cgColor)
+            ctx.stroke(box)
+        }
         ctx.restoreGState()
     }
 
@@ -516,12 +568,20 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         }
         switch tool {
         case .pen, .pencil, .eraser, .spray: beginPress(e, tool: tool)
-        case .line, .arrow, .shape: beginShape(at: p)
+        case .line, .arrow, .shape:
+            if !beginLiveDrag(at: p) {
+                finalizeLive()
+                beginShape(at: p)
+            }
         case .crop: beginCrop(at: p)
         case .select: beginSelect(at: p)
         case .fill: floodFill(at: p)
         case .eyedropper: pickColor(at: p, thenReturn: true)
-        case .text: beginText(at: p)
+        case .text:
+            if !beginLiveDrag(at: p) {
+                finalizeLive()
+                beginText(at: p)
+            }
         }
     }
 
@@ -530,6 +590,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             continuePan(e)
         } else if activeTool != nil {
             addSample(e)
+        } else if liveDrag != nil {
+            updateLiveDrag(to: location(e), keepAspect: e.modifierFlags.contains(.shift))
         } else if previewShape != nil {
             updateShape(e)
         } else if let start = dragStart, tool == .crop {
@@ -548,6 +610,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             updateCursor()
         } else if activeTool != nil {
             endPress()
+        } else if liveDrag != nil {
+            updateLiveDrag(to: location(e), keepAspect: e.modifierFlags.contains(.shift))
+            endLiveDrag()
         } else if previewShape != nil {
             updateShape(e)
             commitShape()
@@ -603,6 +668,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     /// Draws an item into the bitmap and adds it to the undo list.
     private func commit(_ item: CanvasItem) {
+        finalizeLive()
         ensureBitmap()
         if let ctx = bitmap {
             dirty(render(item, in: ctx, clip: drawableRect))
@@ -617,6 +683,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     private func beginPress(_ e: NSEvent, tool t: Tool) {
         dropSelection()
+        finalizeLive()
         if current != nil { endStroke() }
         activeTool = t
         addSample(e)
@@ -749,7 +816,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         dirty(previewDirty)
         previewDirty = .null
         guard hypot(s.end.x - s.start.x, s.end.y - s.start.y) >= 2 else { return }
-        commit(.shape(s))
+        placeLive(.shape(s))
     }
 
     /// ⇧ snaps lines to 45° steps and makes shapes square.
@@ -768,6 +835,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     /// Esc during a drag, or a change of tool.
     private func cancelDrag() {
+        if liveDrag != nil {
+            liveDrag = nil
+            liveDragItem = nil
+            needsDisplay = true
+        }
         if let d = selectionDrag {
             selection?.rect = d.rect
             selectionDrag = nil
@@ -780,6 +852,157 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         cropRect = nil
         marquee = nil
         needsDisplay = true
+    }
+
+    // MARK: The live item
+
+    /// The live shape or text, with its edits applied.
+    var liveItem: EditableItem? {
+        guard let i = liveIndex, i < items.count, var e = EditableItem(items[i]) else { return nil }
+        for case .edit(let changed) in items[(i + 1)...] { e = changed }
+        return e
+    }
+
+    /// The live item as it should be drawn now: mid-drag if it's being dragged, hidden while its
+    /// text is open for typing.
+    private var shownLiveItem: EditableItem? {
+        if reeditingText && textEditor != nil { return nil }
+        return liveDragItem ?? liveItem
+    }
+
+    /// Adds a new shape or text, left editable.
+    private func placeLive(_ e: EditableItem) {
+        finalizeLive()
+        items.append(e.canvasItem)
+        redoItems.removeAll()
+        liveIndex = items.count - 1
+        lastEdit = nil
+        changeCount += 1
+        needsDisplay = true
+        onContentChange?()
+        onStateChange?()
+    }
+
+    /// Turns the live item into pixels. It stays in the undo list as it is.
+    private func finalizeLive() {
+        guard liveIndex != nil else { return }
+        // Rebuild (if needed) while the live item is still left out, then draw it in once.
+        ensureBitmap()
+        let e = liveItem
+        liveIndex = nil
+        liveDrag = nil
+        liveDragItem = nil
+        lastEdit = nil
+        if let e, let ctx = bitmap {
+            render(e.canvasItem, in: ctx, clip: drawableRect)
+        }
+        needsDisplay = true
+        onStateChange?()
+    }
+
+    /// Changes the live item as one undo step, or as part of the last one if it was the same kind
+    /// of change moments ago (a slider being dragged). Does nothing if nothing changes.
+    private func editLive(_ kind: LiveEditKind, coalesce: Bool = true, _ change: (inout EditableItem) -> Void) {
+        guard let i = liveIndex, var e = liveItem else { return }
+        let old = e
+        change(&e)
+        guard e != old else { return }
+        let now = Date()
+        if coalesce, let last = lastEdit, last.kind == kind, now.timeIntervalSince(last.time) < 1,
+           items.count - 1 > i, case .edit = items[items.count - 1] {
+            items[items.count - 1] = .edit(e)
+        } else {
+            items.append(.edit(e))
+        }
+        lastEdit = (kind, now)
+        redoItems.removeAll()
+        changeCount += 1
+        needsDisplay = true
+        onContentChange?()
+    }
+
+    /// The tool whose size is a shape's line width.
+    private static func sizeTool(for kind: ShapeKind) -> Tool {
+        switch kind {
+        case .line: return .line
+        case .arrow: return .arrow
+        default: return .shape
+        }
+    }
+
+    /// A colour, size or style setting changed: the live item takes it on.
+    private func restyleLive(_ kind: LiveEditKind) {
+        guard liveIndex != nil, textEditor == nil, liveDrag == nil else { return }
+        let ink = srgbColor
+        editLive(kind) { e in
+            switch e {
+            case .shape(var s):
+                switch kind {
+                case .ink:
+                    s.color = ink
+                    s.opacity = opacity
+                case .width: s.width = sizes[Self.sizeTool(for: s.kind)] ?? s.width
+                case .fillStyle: s.fillStyle = fillStyle
+                case .arrowHeads: s.arrowHeads = arrowHeads
+                case .shapeKind where ShapeKind.pickable.contains(s.kind): s.kind = shapeKind
+                default: break
+                }
+                e = .shape(s)
+            case .text(var t):
+                switch kind {
+                case .ink: t.color = ink.copy(alpha: opacity) ?? ink
+                case .font: t.style = textStyle
+                default: break
+                }
+                e = .text(t)
+            }
+        }
+    }
+
+    /// Starts dragging the live item if `p` is on it or one of its handles.
+    private func beginLiveDrag(at p: CGPoint) -> Bool {
+        guard let e = liveItem else { return false }
+        let handle = e.handle(at: p, radius: handleRadius)
+        guard handle != nil || e.contains(p, radius: handleRadius) else { return false }
+        liveDrag = (handle: handle, start: p, original: e, moved: false)
+        liveDragItem = nil
+        if handle == nil, case .shape = e { NSCursor.closedHand.set() }
+        needsDisplay = true
+        return true
+    }
+
+    private func updateLiveDrag(to p: CGPoint, keepAspect: Bool) {
+        guard var d = liveDrag else { return }
+        if hypot(p.x - d.start.x, p.y - d.start.y) >= 2 { d.moved = true }
+        liveDrag = d
+        guard d.moved else { return }
+        if let h = d.handle {
+            liveDragItem = d.original.resized(h, to: p, keepAspect: keepAspect)
+        } else {
+            liveDragItem = d.original.moved(dx: (p.x - d.start.x).rounded(), dy: (p.y - d.start.y).rounded())
+        }
+        needsDisplay = true
+    }
+
+    /// Records the drag as one edit. A click on live text, without a drag, opens it for typing.
+    private func endLiveDrag() {
+        guard let d = liveDrag else { return }
+        let changed = liveDragItem
+        liveDrag = nil
+        liveDragItem = nil
+        needsDisplay = true
+        updateCursor()
+        if !d.moved, d.handle == nil, case .text(let t) = d.original {
+            reeditText(t)
+        } else if let changed {
+            editLive(.drag, coalesce: false) { $0 = changed }
+        }
+    }
+
+    /// Moves the live item by whole points (the arrow keys).
+    func nudgeLive(dx: CGFloat, dy: CGFloat) {
+        guard liveDrag == nil else { return }
+        editLive(.nudge) { $0 = $0.moved(dx: dx, dy: dy) }
     }
 
     // MARK: Crop
@@ -1020,18 +1243,39 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         needsDisplay = true
     }
 
-    /// Turns the text being typed into part of the drawing.
+    /// Opens the live text for typing again.
+    private func reeditText(_ t: TextItem) {
+        beginText(at: t.origin)
+        reeditingText = true
+        textEditor?.string = t.string
+        textStyle = t.style // also restyles the editor
+        needsDisplay = true
+    }
+
+    /// Places the text being typed, editable until the next action. Typing into live text again
+    /// is an edit to it; emptying it removes it.
     func commitText() {
         guard let tv = textEditor else { return }
         let string = tv.string
         let origin = tv.frame.origin
+        let reediting = reeditingText
+        reeditingText = false
         removeEditor()
-        guard !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        commit(.text(TextItem(string: string, style: textStyle, color: srgbColor.copy(alpha: opacity) ?? srgbColor,
-                              origin: origin)))
+        let item = TextItem(string: string, style: textStyle, color: srgbColor.copy(alpha: opacity) ?? srgbColor,
+                            origin: origin)
+        let blank = string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if reediting {
+            editLive(.text, coalesce: false) { $0 = .text(item) }
+            if blank { finalizeLive() }
+            return
+        }
+        guard !blank else { return }
+        placeLive(.text(item))
     }
 
+    /// Throws away what's being typed. Live text being retyped is left as it was.
     private func cancelText() {
+        reeditingText = false
         removeEditor()
     }
 
@@ -1049,6 +1293,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         commitText()
         cancelDrag()
         dropSelection()
+        finalizeLive()
     }
 
     // MARK: - Keyboard (tablet express keys send these)
@@ -1067,8 +1312,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             flow = digit == 0 ? 1 : CGFloat(digit) / 10
             return
         }
-        if e.keyCode == 53 { // Esc
-            if selectionDrag == nil && dragStart == nil { dropSelection() }
+        if e.keyCode == 53 { // Esc: cancels a drag, or puts down what's selected or live
+            if selectionDrag == nil && dragStart == nil && liveDrag == nil {
+                dropSelection()
+                finalizeLive()
+            }
             cancelDrag()
             return
         }
@@ -1084,6 +1332,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 return
             default: break
             }
+        }
+        if liveIndex != nil, let v = Self.arrowStep(e) {
+            nudgeLive(dx: v.dx, dy: v.dy)
+            return
         }
         if e.keyCode == 49 { // Space: hold and drag to scroll
             if !isSpacePanning && !isBusy {
@@ -1106,6 +1358,18 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             } else {
                 super.keyDown(with: e)
             }
+        }
+    }
+
+    /// The move an arrow key asks for: 1 point, or 10 with ⇧.
+    private static func arrowStep(_ e: NSEvent) -> (dx: CGFloat, dy: CGFloat)? {
+        let step: CGFloat = e.modifierFlags.contains(.shift) ? 10 : 1
+        switch e.keyCode {
+        case 123: return (-step, 0)
+        case 124: return (step, 0)
+        case 125: return (0, step)
+        case 126: return (0, -step)
+        default: return nil
         }
     }
 
@@ -1150,6 +1414,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             return
         }
         guard !isBusy, let last = items.popLast() else { NSSound.beep(); return }
+        if let i = liveIndex, items.count <= i { liveIndex = nil }
+        lastEdit = nil
         redoItems.append(last)
         contentReplaced()
     }
@@ -1159,6 +1425,16 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             NSSound.beep()
             return
         }
+        if case .edit = next {
+            // Redoing an edit makes its shape or text live again if it had been put down.
+            if liveIndex == nil, let i = items.lastIndex(where: { if case .edit = $0 { return false }; return true }),
+               EditableItem(items[i]) != nil {
+                liveIndex = i
+            }
+        } else {
+            finalizeLive()
+        }
+        lastEdit = nil
         items.append(next)
         contentReplaced()
     }
@@ -1166,6 +1442,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     func clearCanvas() {
         cancelText()
         discardSelection()
+        if !isBusy { finalizeLive() }
         guard !isBusy, hasContent || pageSize != nil else { return }
         items.append(.clear)
         redoItems.removeAll()
@@ -1304,6 +1581,14 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
         ctx.fill(rect)
         ctx.draw(crop, in: rect)
+        if let e = liveItem {
+            // Still editable, so not in the bitmap yet: draw it on, in y-down points like the bitmap.
+            ctx.saveGState()
+            ctx.translateBy(x: 0, y: CGFloat(h))
+            ctx.scaleBy(x: bitmapScale, y: -bitmapScale)
+            e.render(in: ctx)
+            ctx.restoreGState()
+        }
         return ctx.makeImage()
     }
 

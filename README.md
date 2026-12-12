@@ -39,7 +39,9 @@ Pick a tool from the palette on the left, or press its key. The bar at the top h
 | `T` | Text | Click and type. Pick the font, size, bold and italic in the top bar. ⌘↩ or click away to finish, Esc to cancel |
 | `C` | Crop | Drag around the part to keep. ⌘Z undoes it |
 
-Esc cancels a shape or crop while you're dragging. Holding a pen button erases whatever tool is selected.
+Esc cancels a shape or crop while you're dragging.
+
+The last line, arrow, shape or text you place stays editable until you do something else: drag it to move it, drag its handles to resize it (or a line's ends to move them), nudge it with the arrow keys, or change the colour, thickness, fill, shape or font and it changes too. Click text with the Text tool to retype it. Each change is one undo step. It becomes part of the picture when you pick another tool, draw somewhere else, or press Esc. Holding a pen button erases whatever tool is selected.
 
 ## Shortcuts
 
