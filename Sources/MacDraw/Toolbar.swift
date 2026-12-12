@@ -123,6 +123,12 @@ final class TopBar: NSObject, NSComboBoxDelegate {
         pencilKindPopup = popup(PencilKind.allCases.map { ($0.name, $0.rawValue, Icons.pencilSample(kind: $0)) },
                                 action: #selector(pencilKindPicked(_:)), tip: "Pencil medium (or hold the Pencil button)")
         optionGroups[.pencil] = group([pencilKindPopup])
+        // Just the sample stroke on the button, so the top bar still fits the narrowest window;
+        // the names are in the menu.
+        for p in [penTipPopup!, pencilKindPopup!] {
+            p.imagePosition = .imageOnly
+            p.widthAnchor.constraint(equalToConstant: 84).isActive = true
+        }
 
         shapePopup = popup(ShapeKind.pickable.map { ($0.name, $0.rawValue, Icons.shape($0)) },
                            action: #selector(shapePicked(_:)), tip: "Shape")
