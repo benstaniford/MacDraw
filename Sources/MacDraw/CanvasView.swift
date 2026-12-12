@@ -33,6 +33,8 @@ final class CanvasView: NSView, NSTextViewDelegate {
         set { sizes[tool] = min(max(newValue, 1), 200) }
     }
 
+    var penTip: PenTip = .round { didSet { stateChanged() } }
+    var pencilKind: PencilKind = .graphite { didSet { stateChanged() } }
     var shapeKind: ShapeKind = .rectangle { didSet { stateChanged() } }
     var fillStyle: FillStyle = .outline { didSet { stateChanged() } }
     var arrowHeads: ArrowHeads = .end { didSet { stateChanged() } }
@@ -450,7 +452,7 @@ final class CanvasView: NSView, NSTextViewDelegate {
             dirty(clipped(ctx) { BrushRenderer.renderSegment(s, index: index, in: ctx) })
         } else {
             let s = Stroke(tool: t, color: srgbColor, size: sizes[t] ?? t.defaultSize,
-                           seed: UInt64.random(in: 0...UInt64.max))
+                           seed: UInt64.random(in: 0...UInt64.max), penTip: penTip, pencilKind: pencilKind)
             s.points.append(pt)
             current = s
             dirty(clipped(ctx) { BrushRenderer.renderSegment(s, index: 0, in: ctx) })

@@ -111,6 +111,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                         undo: #selector(undoAction(_:)), clear: #selector(clearAction(_:)),
                         save: #selector(quickSave(_:)))
         palette.onSelect = { [weak self] t in self?.choose(t) }
+        palette.onSelectPenTip = { [weak self] tip in
+            guard let self else { return }
+            self.canvas.penTip = tip
+            self.choose(.pen)
+        }
+        palette.onSelectPencilKind = { [weak self] kind in
+            guard let self else { return }
+            self.canvas.pencilKind = kind
+            self.choose(.pencil)
+        }
         Self.layOut(content: content, bar: topBar.view, palette: palette, canvas: canvas, status: makeStatusBar())
     }
 
@@ -302,8 +312,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard topBar != nil else { return }
         let t = canvas.tool
         palette.selected = t
+        palette.penTip = canvas.penTip
+        palette.pencilKind = canvas.pencilKind
         topBar.sync()
         var status = t.name
+        if t == .pen {
+            status += " · \(canvas.penTip.name)"
+        } else if t == .pencil {
+            status += " · \(canvas.pencilKind.name)"
+        }
         if t.usesThickness {
             status += " · \(Int(canvas.currentSize.rounded())) px"
         } else if t == .text {
@@ -417,6 +434,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let v = int("shapeKind"), let k = ShapeKind(rawValue: v), ShapeKind.pickable.contains(k) {
             canvas.shapeKind = k
         }
+        if let v = int("penTip"), let tip = PenTip(rawValue: v) { canvas.penTip = tip }
+        if let v = int("pencilKind"), let k = PencilKind(rawValue: v) { canvas.pencilKind = k }
         if let v = int("fillStyle"), let f = FillStyle(rawValue: v) { canvas.fillStyle = f }
         if let v = int("arrowHeads"), let a = ArrowHeads(rawValue: v) { canvas.arrowHeads = a }
         if let v = int("fillTolerance"), let t = FillTolerance(rawValue: v) { canvas.fillTolerance = t }
@@ -446,6 +465,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         defaults.set(canvas.tool.rawValue, forKey: "tool")
         defaults.set(canvas.shapeKind.rawValue, forKey: "shapeKind")
+        defaults.set(canvas.penTip.rawValue, forKey: "penTip")
+        defaults.set(canvas.pencilKind.rawValue, forKey: "pencilKind")
         defaults.set(canvas.fillStyle.rawValue, forKey: "fillStyle")
         defaults.set(canvas.arrowHeads.rawValue, forKey: "arrowHeads")
         defaults.set(canvas.fillTolerance.rawValue, forKey: "fillTolerance")

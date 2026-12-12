@@ -86,6 +86,44 @@ enum Tool: Int, CaseIterable {
     }
 }
 
+/// Shape of the Pen's tip. Nibs are flat, so strokes across them are thick and along them thin.
+enum PenTip: Int, CaseIterable {
+    case round = 0, calligraphy, calligraphyLeft, flatNib
+
+    var name: String {
+        switch self {
+        case .round: return "Round"
+        case .calligraphy: return "Calligraphy ╱"
+        case .calligraphyLeft: return "Calligraphy ╲"
+        case .flatNib: return "Flat Nib"
+        }
+    }
+
+    /// Direction of the flat nib, in radians, in y-down canvas coordinates. Nil for a round tip.
+    var nibAngle: CGFloat? {
+        switch self {
+        case .round: return nil
+        case .calligraphy: return -CGFloat.pi / 4 // runs up and to the right on screen
+        case .calligraphyLeft: return CGFloat.pi / 4
+        case .flatNib: return 0
+        }
+    }
+}
+
+/// What the Pencil draws with.
+enum PencilKind: Int, CaseIterable {
+    case graphite = 0, charcoal, chalk, pastel
+
+    var name: String {
+        switch self {
+        case .graphite: return "Graphite"
+        case .charcoal: return "Charcoal"
+        case .chalk: return "Chalk"
+        case .pastel: return "Pastel"
+        }
+    }
+}
+
 struct StrokePoint {
     var location: CGPoint
     var pressure: CGFloat
@@ -96,13 +134,20 @@ final class Stroke {
     let color: CGColor
     let size: CGFloat
     let seed: UInt64
+    /// Only used by the pen.
+    let penTip: PenTip
+    /// Only used by the pencil.
+    let pencilKind: PencilKind
     var points: [StrokePoint] = []
 
-    init(tool: Tool, color: CGColor, size: CGFloat, seed: UInt64) {
+    init(tool: Tool, color: CGColor, size: CGFloat, seed: UInt64,
+         penTip: PenTip = .round, pencilKind: PencilKind = .graphite) {
         self.tool = tool
         self.color = color
         self.size = size
         self.seed = seed
+        self.penTip = penTip
+        self.pencilKind = pencilKind
     }
 }
 
