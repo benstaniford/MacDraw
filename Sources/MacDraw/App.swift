@@ -234,6 +234,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         edit.addItem(item("Undo", #selector(undoAction(_:)), "z"))
         edit.addItem(item("Redo", #selector(redoAction(_:)), "z", [.command, .shift]))
         edit.addItem(.separator())
+        // No target, like Paste: a text box cuts text, otherwise the canvas cuts the selection.
+        edit.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
         edit.addItem(item("Copy Image", #selector(copyImage(_:)), "c"))
         // No target: a text box being typed in (or the colour panel's hex field) pastes text;
         // otherwise it reaches the canvas, or this delegate, and pastes a picture.
@@ -298,6 +300,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(undoAction(_:)): return canvas.canUndo
         case #selector(redoAction(_:)): return canvas.canRedo
         case #selector(clearAction(_:)): return canvas.hasContent
+        case #selector(copyImage(_:)):
+            menuItem.title = canvas.hasSelection ? "Copy Selection" : "Copy Image"
+            return true
         case #selector(paste(_:)): return canvas.validateMenuItem(menuItem)
         case #selector(selectToolItem(_:)):
             menuItem.state = menuItem.tag == canvas.tool.rawValue ? .on : .off
@@ -464,16 +469,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
+    /// Copies the selection if there is one, otherwise the whole drawing.
     @objc private func copyImage(_ sender: Any?) {
-        guard let data = canvas.pngData() else { NSSound.beep(); return }
-        let item = NSPasteboardItem()
-        item.setData(data, forType: .png)
-        if let tiff = NSImage(data: data)?.tiffRepresentation {
-            item.setData(tiff, forType: .tiff)
+        if canvas.hasSelection {
+            if canvas.copySelection(to: .general) { flash("Copied the selection to the clipboard") }
+            return
         }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.writeObjects([item])
+        guard let data = canvas.pngData() else { NSSound.beep(); return }
+        CanvasView.writePNG(data, to: .general)
         flash("Copied the drawing to the clipboard")
     }
 
