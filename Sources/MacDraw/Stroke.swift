@@ -203,6 +203,8 @@ enum CanvasItem {
     case shape(ShapeItem)
     case text(TextItem)
     case fill(FillItem)
+    /// A picture pasted, dropped or opened.
+    case image(ImageItem)
     /// Keep only this rect (in points), moved to the top left.
     case crop(CGRect)
     case clear

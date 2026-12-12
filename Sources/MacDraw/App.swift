@@ -216,6 +216,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         addSubmenu(appMenu, title: "MacDraw", to: main)
 
         let file = NSMenu(title: "File")
+        file.addItem(item("Open…", #selector(openImage(_:)), "o"))
+        file.addItem(.separator())
         file.addItem(item("Save", #selector(quickSave(_:)), "s"))
         file.addItem(item("Save As…", #selector(saveAs(_:)), "s", [.command, .shift]))
         file.addItem(.separator())
@@ -230,6 +232,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         edit.addItem(item("Redo", #selector(redoAction(_:)), "z", [.command, .shift]))
         edit.addItem(.separator())
         edit.addItem(item("Copy Image", #selector(copyImage(_:)), "c"))
+        // No target: a text box being typed in (or the colour panel's hex field) pastes text;
+        // otherwise it reaches the canvas, or this delegate, and pastes a picture.
+        let paste = NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(paste)
         edit.addItem(item("Clear Canvas", #selector(clearAction(_:)), "\u{8}"))
         addSubmenu(edit, title: "Edit", to: main)
 
@@ -289,6 +295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(undoAction(_:)): return canvas.canUndo
         case #selector(redoAction(_:)): return canvas.canRedo
         case #selector(clearAction(_:)): return canvas.hasContent
+        case #selector(paste(_:)): return canvas.validateMenuItem(menuItem)
         case #selector(selectToolItem(_:)):
             menuItem.state = menuItem.tag == canvas.tool.rawValue ? .on : .off
             return true
@@ -399,6 +406,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 self.showError(error)
             }
         }
+    }
+
+    /// Opens a picture as a new drawing, in ~/GraphicsTab to start with.
+    @objc private func openImage(_ sender: Any?) {
+        guard confirmUnsaved() else { return }
+        try? FileSaver.ensureFolder()
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.directoryURL = FileSaver.folder
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .OK, let url = panel.url else { return }
+            guard let image = ImageImport.load(url) else {
+                let alert = NSAlert()
+                alert.messageText = "Couldn't open \(url.lastPathComponent)"
+                alert.informativeText = "It isn't a picture MacDraw can read."
+                alert.beginSheetModal(for: self.window)
+                return
+            }
+            self.canvas.placeImage(image, replacing: true)
+            self.markSaved(url)
+            self.focusCanvas()
+            self.flash("Opened \(url.lastPathComponent)")
+        }
+    }
+
+    /// Paste when the canvas isn't the first responder (e.g. a toolbar control has focus).
+    @objc func paste(_ sender: Any?) {
+        canvas.paste(sender)
+        focusCanvas()
     }
 
     @objc private func openFolder(_ sender: Any?) {
