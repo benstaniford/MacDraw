@@ -73,6 +73,7 @@ struct ShapeItem {
     var width: CGFloat
     var fillStyle: FillStyle
     var arrowHeads: ArrowHeads
+    var opacity: CGFloat = 1
 
     var rect: CGRect {
         CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
@@ -249,6 +250,12 @@ enum ShapeRenderer {
 
     @discardableResult
     static func render(_ s: ShapeItem, in ctx: CGContext) -> CGRect {
+        let r = bounds(s)
+        ctx.withOpacity(s.opacity, in: r) { draw(s, in: ctx) }
+        return r
+    }
+
+    private static func draw(_ s: ShapeItem, in ctx: CGContext) {
         ctx.saveGState()
         defer { ctx.restoreGState() }
         ctx.setBlendMode(.normal)
@@ -289,7 +296,6 @@ enum ShapeRenderer {
                 ctx.strokePath()
             }
         }
-        return bounds(s)
     }
 }
 

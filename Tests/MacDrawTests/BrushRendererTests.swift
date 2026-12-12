@@ -260,6 +260,29 @@ final class BrushVariantTests: XCTestCase {
         XCTAssertGreaterThan(Set(samples).count, 50, "texture, not a flat value")
     }
 
+    /// A see-through stroke is drawn live from its solid copy, which must keep the tip and medium.
+    func testSolidCopyKeepsTheVariant() {
+        let s = Stroke(tool: .pen, color: CGColor(gray: 0, alpha: 1), size: 8, seed: 1, opacity: 0.5,
+                       penTip: .calligraphy, pencilKind: .chalk)
+        XCTAssertEqual(s.solid.penTip, .calligraphy)
+        XCTAssertEqual(s.solid.pencilKind, .chalk)
+        XCTAssertEqual(s.solid.opacity, 1)
+    }
+
+    /// The see-through layer is clipped to the stroke's bounds, so the widest medium must fit.
+    func testBoundsHoldTheWidestVariant() {
+        for kind in PencilKind.allCases {
+            let s = pencil(kind, size: 20)
+            let ctx = makeBitmap()
+            BrushRenderer.render(s, in: ctx, finished: true)
+            for y in 0..<100 {
+                for x in 0..<100 where alpha(ctx, x: x, y: y) > 0 {
+                    XCTAssertTrue(s.bounds.contains(CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(y) + 0.5)), kind.name)
+                }
+            }
+        }
+    }
+
     func testVariantWidths() {
         let base = BrushRenderer.width(tool: .pencil, size: 10, pressure: 1)
         XCTAssertEqual(BrushRenderer.width(for: pencil(.graphite, size: 10), pressure: 1), base)
@@ -271,7 +294,7 @@ final class BrushVariantTests: XCTestCase {
 extension Stroke {
     /// A copy of `s` with a different pen tip or pencil medium.
     static func with(_ s: Stroke, penTip: PenTip? = nil, pencilKind: PencilKind? = nil) -> Stroke {
-        let c = Stroke(tool: s.tool, color: s.color, size: s.size, seed: s.seed,
+        let c = Stroke(tool: s.tool, color: s.color, size: s.size, seed: s.seed, opacity: s.opacity,
                        penTip: penTip ?? s.penTip, pencilKind: pencilKind ?? s.pencilKind)
         c.points = s.points
         return c

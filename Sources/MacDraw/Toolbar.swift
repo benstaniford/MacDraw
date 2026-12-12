@@ -10,6 +10,9 @@ final class TopBar: NSObject, NSComboBoxDelegate {
     private var thicknessGroup: NSStackView!
     private var sizeSlider: NSSlider!
     private var sizeLabel: NSTextField!
+    private var opacityGroup: NSStackView!
+    private var opacitySlider: NSSlider!
+    private var opacityLabel: NSTextField!
     private var optionGroups: [Tool: NSView] = [:]
     private var penTipPopup: NSPopUpButton!
     private var pencilKindPopup: NSPopUpButton!
@@ -91,6 +94,28 @@ final class TopBar: NSObject, NSComboBoxDelegate {
         thicknessGroup = NSStackView(views: [thicknessPopup, sizeSlider, sizeLabel])
         thicknessGroup.spacing = 6
 
+        // Opacity: icon, slider, readout.
+        let opacityIcon = NSImageView(image: NSImage(systemSymbolName: "circle.lefthalf.filled",
+                                                     accessibilityDescription: "Opacity") ?? NSImage())
+        opacityIcon.toolTip = "Opacity"
+        let range = CanvasView.opacityRange
+        opacitySlider = NSSlider(value: 100, minValue: Double(range.lowerBound * 100), maxValue: Double(range.upperBound * 100),
+                                 target: self, action: #selector(opacityChanged(_:)))
+        opacitySlider.refusesFirstResponder = true
+        opacitySlider.toolTip = "Opacity ( keys 1–9 for 10–90%, 0 for solid )"
+        opacitySlider.widthAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
+        let preferredOpacity = opacitySlider.widthAnchor.constraint(equalToConstant: 90)
+        preferredOpacity.priority = .defaultLow
+        preferredOpacity.isActive = true
+        opacitySlider.setContentCompressionResistancePriority(.init(200), for: .horizontal)
+
+        opacityLabel = NSTextField(labelWithString: "100%")
+        opacityLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        opacityLabel.widthAnchor.constraint(equalToConstant: 38).isActive = true
+
+        opacityGroup = NSStackView(views: [opacityIcon, opacitySlider, opacityLabel])
+        opacityGroup.spacing = 4
+
         // Options for particular tools.
         penTipPopup = popup(PenTip.allCases.map { ($0.name, $0.rawValue, Icons.brushSample(tip: $0)) },
                             action: #selector(penTipPicked(_:)), tip: "Pen tip (or hold the Pen button)")
@@ -163,7 +188,7 @@ final class TopBar: NSObject, NSComboBoxDelegate {
         spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
 
         let stack = NSStackView(views: [
-            colorButton, swatchGrid(), verticalLine(), thicknessGroup, options, spacer,
+            colorButton, swatchGrid(), verticalLine(), thicknessGroup, opacityGroup, options, spacer,
             undoButton, clearButton, saveButton, verticalLine(), dragLabel, dragTile,
         ])
         stack.orientation = .horizontal
@@ -172,6 +197,7 @@ final class TopBar: NSObject, NSComboBoxDelegate {
         stack.edgeInsets = NSEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
         stack.setCustomSpacing(4, after: colorButton)
         stack.setCustomSpacing(14, after: thicknessGroup)
+        stack.setCustomSpacing(14, after: opacityGroup)
         view = stack
     }
 
@@ -244,6 +270,10 @@ final class TopBar: NSObject, NSComboBoxDelegate {
         sizeSlider.doubleValue = Double(size)
         sizeLabel.stringValue = "\(Int(size.rounded())) px"
 
+        opacityGroup.isHidden = !t.usesOpacity
+        opacitySlider.doubleValue = Double(canvas.opacity * 100)
+        opacityLabel.stringValue = "\(Int((canvas.opacity * 100).rounded()))%"
+
         for (tool, g) in optionGroups { g.isHidden = tool != t }
         penTipPopup.selectItem(withTag: canvas.penTip.rawValue)
         pencilKindPopup.selectItem(withTag: canvas.pencilKind.rawValue)
@@ -302,6 +332,10 @@ final class TopBar: NSObject, NSComboBoxDelegate {
     @objc private func pencilKindPicked(_ sender: NSPopUpButton) {
         if let kind = PencilKind(rawValue: sender.selectedTag()) { canvas.pencilKind = kind }
         canvas.takeFocus()
+    }
+
+    @objc private func opacityChanged(_ sender: NSSlider) {
+        canvas.opacity = CGFloat(sender.doubleValue.rounded()) / 100
     }
 
     @objc private func shapePicked(_ sender: NSPopUpButton) {
