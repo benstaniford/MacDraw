@@ -83,10 +83,15 @@ enum Icons {
     }
 
     private static func strokeSample(_ s: Stroke) -> NSImage {
-        s.points = stride(from: CGFloat(0), through: 1, by: 0.05).map { t in
-            StrokePoint(location: CGPoint(x: 6 + 36 * t, y: 9 - 4 * sin(t * 2 * .pi)),
-                        pressure: 0.45 + 0.55 * sin(t * .pi))
+        var pts: [StrokePoint] = []
+        for k in 0...20 {
+            let t = CGFloat(k) / 20
+            let x: CGFloat = 6 + 36 * t
+            let y: CGFloat = 9 - 4 * sin(t * 2 * CGFloat.pi)
+            let p: CGFloat = 0.45 + 0.55 * sin(t * CGFloat.pi)
+            pts.append(StrokePoint(location: CGPoint(x: x, y: y), pressure: p))
         }
+        s.points = pts
         let img = NSImage(size: NSSize(width: 48, height: 18), flipped: true) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             BrushRenderer.render(s, in: ctx, finished: true)
