@@ -145,6 +145,15 @@ final class CanvasToolTests: XCTestCase {
         XCTAssertEqual(exported.dataProvider?.data as Data?, before)
     }
 
+    func testSmoothedStrokeStillReachesWhereThePenLifted() {
+        canvas.tool = .pen
+        canvas.currentSize = 6
+        canvas.smoothing = .high
+        drag((20, 75), (180, 75))
+        XCTAssertTrue(isDark(color(at: 176, 75)), "stroke stopped short of the pen")
+        XCTAssertTrue(isDark(color(at: 100, 75)))
+    }
+
     func testSprayPaints() {
         canvas.tool = .spray
         click(100, 75)

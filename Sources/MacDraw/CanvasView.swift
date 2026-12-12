@@ -62,6 +62,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     var fillStyle: FillStyle = .outline { didSet { stateChanged() } }
     var arrowHeads: ArrowHeads = .end { didSet { stateChanged() } }
     var fillTolerance: FillTolerance = .medium { didSet { stateChanged() } }
+    /// How much freehand strokes are steadied. Takes effect from the next stroke.
+    var smoothing: Smoothing = .off { didSet { stateChanged() } }
     var textStyle: TextStyle = .standard {
         didSet {
             updateEditorStyle()
@@ -124,7 +126,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private var current: Stroke?
     /// Set while a mouse/pen button is held for a freehand tool; the tool that press draws with.
     private var activeTool: Tool?
+    /// The pen's last sample, before smoothing.
     private var lastSample: StrokePoint?
+    private var smoother = StrokeSmoother(.off)
     private var sprayTimer: Timer?
 
     /// Line, arrow, shape and crop drags.
@@ -583,6 +587,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         guard let ctx = bitmap else { return }
 
         if let s = current {
+            let pt = smoother.add(pt)
             if t != .spray, let last = s.points.last,
                hypot(last.location.x - pt.location.x, last.location.y - pt.location.y) < 0.4 {
                 return
@@ -593,7 +598,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             let s = Stroke(tool: t, color: srgbColor, size: sizes[t] ?? t.defaultSize,
                            seed: UInt64.random(in: 0...UInt64.max), opacity: t.usesOpacity ? opacity : 1,
                            flow: t.usesFlow ? flow : 1, penTip: penTip, pencilKind: pencilKind)
-            s.points.append(pt)
+            smoother = StrokeSmoother(smoothing)
+            s.points.append(smoother.add(pt))
             current = s
             strokeLayer = nil
             if s.needsLayer { _ = makeStrokeLayer() }
@@ -631,6 +637,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     private func endStroke() {
         guard let s = current else { return }
+        // Smoothing lags behind the pen: finish the stroke where the pen lifted.
+        if let raw = lastSample, let ctx = bitmap {
+            for pt in smoother.finish(to: raw) {
+                s.points.append(pt)
+                drawLive(s, index: s.points.count - 1, into: ctx)
+            }
+        }
         current = nil
         if let ctx = bitmap {
             if let layer = strokeLayer {

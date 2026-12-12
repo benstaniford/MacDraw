@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var topBar: TopBar!
     private var statusLabel: NSTextField!
     private var messageLabel: NSTextField!
+    private var preferences: PreferencesWindowController?
 
     private var lastSavedURL: URL?
     private var lastSavedChange = 0
@@ -110,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         topBar = TopBar(canvas: canvas, dragTile: dragTile, target: self,
                         undo: #selector(undoAction(_:)), clear: #selector(clearAction(_:)),
-                        save: #selector(quickSave(_:)))
+                        save: #selector(quickSave(_:)), settings: #selector(showPreferences(_:)))
         palette.onSelect = { [weak self] t in self?.choose(t) }
         palette.onSelectPenTip = { [weak self] tip in
             guard let self else { return }
@@ -205,6 +206,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About MacDraw",
                         action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(item("Settings…", #selector(showPreferences(_:)), ","))
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide MacDraw", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "Hide Others",
@@ -322,6 +325,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let t = Tool(rawValue: sender.tag) { choose(t) }
     }
 
+    @objc private func showPreferences(_ sender: Any?) {
+        if preferences == nil {
+            let p = PreferencesWindowController()
+            p.onSmoothingChange = { [weak self] level in self?.canvas.smoothing = level }
+            preferences = p
+        }
+        preferences?.smoothing = canvas.smoothing
+        preferences?.showWindow(nil)
+    }
+
     @objc private func swapTools(_ sender: Any?) { canvas.swapPenPencil() }
     @objc private func zoomIn(_ sender: Any?) { scrollView.zoomIn() }
     @objc private func zoomOut(_ sender: Any?) { scrollView.zoomOut() }
@@ -356,6 +369,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         if t.usesFlow && canvas.flow < 1 {
             status += " · \(Int((canvas.flow * 100).rounded()))% flow"
+        }
+        if t.isFreehand && canvas.smoothing != .off {
+            status += " · \(canvas.smoothing.name.lowercased()) smoothing"
         }
         let zoom = scrollView.magnification
         if abs(zoom - 1) > 0.001 {
@@ -509,6 +525,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let v = int("fillStyle"), let f = FillStyle(rawValue: v) { canvas.fillStyle = f }
         if let v = int("arrowHeads"), let a = ArrowHeads(rawValue: v) { canvas.arrowHeads = a }
         if let v = int("fillTolerance"), let t = FillTolerance(rawValue: v) { canvas.fillTolerance = t }
+        if let v = int("smoothing"), let s = Smoothing(rawValue: v) { canvas.smoothing = s }
 
         var style = canvas.textStyle
         if let family = defaults.string(forKey: "font.family"),
@@ -542,6 +559,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         defaults.set(canvas.fillStyle.rawValue, forKey: "fillStyle")
         defaults.set(canvas.arrowHeads.rawValue, forKey: "arrowHeads")
         defaults.set(canvas.fillTolerance.rawValue, forKey: "fillTolerance")
+        defaults.set(canvas.smoothing.rawValue, forKey: "smoothing")
         defaults.set(canvas.textStyle.family, forKey: "font.family")
         defaults.set(Double(canvas.textStyle.size), forKey: "font.size")
         defaults.set(canvas.textStyle.bold, forKey: "font.bold")

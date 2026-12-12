@@ -47,15 +47,16 @@ final class TopBar: NSObject, NSComboBoxDelegate {
     static let fontSizes = [8, 10, 12, 14, 18, 24, 32, 48, 64, 96]
 
     init(canvas: CanvasView, dragTile: DragTile, target: AnyObject,
-         undo: Selector, clear: Selector, save: Selector) {
+         undo: Selector, clear: Selector, save: Selector, settings: Selector) {
         self.canvas = canvas
         super.init()
-        build(dragTile: dragTile, target: target, undo: undo, clear: clear, save: save)
+        build(dragTile: dragTile, target: target, undo: undo, clear: clear, save: save, settings: settings)
     }
 
     // MARK: - Building
 
-    private func build(dragTile: DragTile, target: AnyObject, undo: Selector, clear: Selector, save: Selector) {
+    private func build(dragTile: DragTile, target: AnyObject, undo: Selector, clear: Selector, save: Selector,
+                       settings: Selector) {
         colorButton = NSButton(image: Icons.colorChip(.black), target: self, action: #selector(showColors(_:)))
         colorButton.isBordered = false
         colorButton.imagePosition = .imageOnly
@@ -171,6 +172,7 @@ final class TopBar: NSObject, NSComboBoxDelegate {
         let undoButton = iconButton("arrow.uturn.backward", "Undo (⌘Z)", target, undo)
         let clearButton = iconButton("trash", "Clear the canvas (⌘⌫), can be undone", target, clear)
         let saveButton = iconButton("square.and.arrow.down", "Save to ~/GraphicsTab (⌘S)", target, save)
+        let settingsButton = iconButton("gearshape", "Settings (⌘,)", target, settings)
 
         let dragLabel = NSTextField(labelWithString: "Drag →")
         dragLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
@@ -185,7 +187,7 @@ final class TopBar: NSObject, NSComboBoxDelegate {
 
         let stack = NSStackView(views: [
             colorButton, swatchGrid(), verticalLine(), thicknessGroup, strengthButton, options, spacer,
-            undoButton, clearButton, saveButton, verticalLine(), dragLabel, dragTile,
+            undoButton, clearButton, saveButton, settingsButton, verticalLine(), dragLabel, dragTile,
         ])
         stack.orientation = .horizontal
         stack.alignment = .centerY

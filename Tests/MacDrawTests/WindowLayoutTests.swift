@@ -12,7 +12,7 @@ final class WindowLayoutTests: XCTestCase {
         let palette = ToolPalette()
         let bar = TopBar(canvas: canvas, dragTile: DragTile(), target: NSObject(),
                          undo: NSSelectorFromString("undo:"), clear: NSSelectorFromString("clear:"),
-                         save: NSSelectorFromString("save:"))
+                         save: NSSelectorFromString("save:"), settings: NSSelectorFromString("settings:"))
         AppDelegate.layOut(content: content, bar: bar.view, palette: palette, canvas: canvas, status: NSView())
         bar.sync()
         window.layoutIfNeeded()
