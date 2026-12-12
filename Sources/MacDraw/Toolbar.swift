@@ -10,9 +10,7 @@ final class TopBar: NSObject, NSComboBoxDelegate {
     private var thicknessGroup: NSStackView!
     private var sizeSlider: NSSlider!
     private var sizeLabel: NSTextField!
-    private var opacityGroup: NSStackView!
-    private var opacitySlider: NSSlider!
-    private var opacityLabel: NSTextField!
+    private(set) var strengthButton: NSButton!
     private var optionGroups: [Tool: NSView] = [:]
     private var penTipPopup: NSPopUpButton!
     private var pencilKindPopup: NSPopUpButton!
@@ -26,6 +24,8 @@ final class TopBar: NSObject, NSComboBoxDelegate {
 
     private let colorPicker = ColorPickerController()
     private let popover = NSPopover()
+    let strength = StrengthController()
+    private let strengthPopover = NSPopover()
 
     /// One-click colours, in two rows.
     static let swatches: [(String, NSColor)] = [
@@ -94,27 +94,17 @@ final class TopBar: NSObject, NSComboBoxDelegate {
         thicknessGroup = NSStackView(views: [thicknessPopup, sizeSlider, sizeLabel])
         thicknessGroup.spacing = 6
 
-        // Opacity: icon, slider, readout.
-        let opacityIcon = NSImageView(image: NSImage(systemSymbolName: "circle.lefthalf.filled",
-                                                     accessibilityDescription: "Opacity") ?? NSImage())
-        opacityIcon.toolTip = "Opacity"
-        let range = CanvasView.opacityRange
-        opacitySlider = NSSlider(value: 100, minValue: Double(range.lowerBound * 100), maxValue: Double(range.upperBound * 100),
-                                 target: self, action: #selector(opacityChanged(_:)))
-        opacitySlider.refusesFirstResponder = true
-        opacitySlider.toolTip = "Opacity ( keys 1–9 for 10–90%, 0 for solid )"
-        opacitySlider.widthAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
-        let preferredOpacity = opacitySlider.widthAnchor.constraint(equalToConstant: 90)
-        preferredOpacity.priority = .defaultLow
-        preferredOpacity.isActive = true
-        opacitySlider.setContentCompressionResistancePriority(.init(200), for: .horizontal)
-
-        opacityLabel = NSTextField(labelWithString: "100%")
-        opacityLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-        opacityLabel.widthAnchor.constraint(equalToConstant: 38).isActive = true
-
-        opacityGroup = NSStackView(views: [opacityIcon, opacitySlider, opacityLabel])
-        opacityGroup.spacing = 4
+        // Opacity and flow: a compact readout that opens a popover with their sliders.
+        strengthButton = NSButton(title: "100%", image: NSImage(systemSymbolName: "circle.lefthalf.filled",
+                                                                 accessibilityDescription: "Opacity and flow") ?? NSImage(),
+                                  target: self, action: #selector(showStrength(_:)))
+        strengthButton.imagePosition = .imageLeading
+        strengthButton.isBordered = false
+        strengthButton.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        strengthButton.refusesFirstResponder = true
+        strengthButton.toolTip = "Opacity and flow: click to change ( 1–9, 0 for opacity · ⇧1–9, ⇧0 for flow )"
+        strength.onOpacity = { [weak self] v in self?.canvas.opacity = v }
+        strength.onFlow = { [weak self] v in self?.canvas.flow = v }
 
         // Options for particular tools.
         penTipPopup = popup(PenTip.allCases.map { ($0.name, $0.rawValue, Icons.brushSample(tip: $0)) },
@@ -194,7 +184,7 @@ final class TopBar: NSObject, NSComboBoxDelegate {
         spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
 
         let stack = NSStackView(views: [
-            colorButton, swatchGrid(), verticalLine(), thicknessGroup, opacityGroup, options, spacer,
+            colorButton, swatchGrid(), verticalLine(), thicknessGroup, strengthButton, options, spacer,
             undoButton, clearButton, saveButton, verticalLine(), dragLabel, dragTile,
         ])
         stack.orientation = .horizontal
@@ -203,7 +193,7 @@ final class TopBar: NSObject, NSComboBoxDelegate {
         stack.edgeInsets = NSEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
         stack.setCustomSpacing(4, after: colorButton)
         stack.setCustomSpacing(14, after: thicknessGroup)
-        stack.setCustomSpacing(14, after: opacityGroup)
+        stack.setCustomSpacing(14, after: strengthButton)
         view = stack
     }
 
@@ -276,9 +266,10 @@ final class TopBar: NSObject, NSComboBoxDelegate {
         sizeSlider.doubleValue = Double(size)
         sizeLabel.stringValue = "\(Int(size.rounded())) px"
 
-        opacityGroup.isHidden = !t.usesOpacity
-        opacitySlider.doubleValue = Double(canvas.opacity * 100)
-        opacityLabel.stringValue = "\(Int((canvas.opacity * 100).rounded()))%"
+        strengthButton.isHidden = !t.usesOpacity
+        strengthButton.title = Self.strengthReadout(opacity: canvas.opacity, flow: t.usesFlow ? canvas.flow : 1)
+        strength.show(opacity: canvas.opacity, flow: canvas.flow, flowShown: t.usesFlow)
+        if strengthPopover.isShown && !t.usesOpacity { strengthPopover.performClose(nil) }
 
         for (tool, g) in optionGroups { g.isHidden = tool != t }
         penTipPopup.selectItem(withTag: canvas.penTip.rawValue)
@@ -340,8 +331,21 @@ final class TopBar: NSObject, NSComboBoxDelegate {
         canvas.takeFocus()
     }
 
-    @objc private func opacityChanged(_ sender: NSSlider) {
-        canvas.opacity = CGFloat(sender.doubleValue.rounded()) / 100
+    static func percent(_ v: CGFloat) -> String { "\(Int((v * 100).rounded()))%" }
+
+    /// "30%" for opacity, or "30% · 50%" when the flow is turned down too.
+    static func strengthReadout(opacity: CGFloat, flow: CGFloat) -> String {
+        flow < 1 ? "\(percent(opacity)) · \(percent(flow))" : percent(opacity)
+    }
+
+    @objc private func showStrength(_ sender: NSButton) {
+        if strengthPopover.isShown {
+            strengthPopover.performClose(nil)
+            return
+        }
+        strengthPopover.contentViewController = strength
+        strengthPopover.behavior = .transient
+        strengthPopover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
     }
 
     @objc private func shapePicked(_ sender: NSPopUpButton) {
@@ -393,5 +397,68 @@ final class TopBar: NSObject, NSComboBoxDelegate {
         canvas.textStyle.bold = sender.isSelected(forSegment: 0)
         canvas.textStyle.italic = sender.isSelected(forSegment: 1)
         canvas.takeFocus()
+    }
+}
+
+/// The popover behind the opacity readout: an Opacity slider, and a Flow slider for the freehand tools.
+final class StrengthController: NSViewController {
+    var onOpacity: ((CGFloat) -> Void)?
+    var onFlow: ((CGFloat) -> Void)?
+
+    let opacitySlider = NSSlider()
+    let flowSlider = NSSlider()
+    private let opacityLabel = NSTextField(labelWithString: "100%")
+    private let flowLabel = NSTextField(labelWithString: "100%")
+    private var flowRow: NSView!
+
+    override func loadView() {
+        let opacityRow = row("Opacity", opacitySlider, opacityLabel, CanvasView.opacityRange,
+                             tip: "How see-through each stroke is ( keys 1–9 for 10–90%, 0 for solid )",
+                             action: #selector(opacityChanged(_:)))
+        flowRow = row("Flow", flowSlider, flowLabel, CanvasView.flowRange,
+                      tip: "How much paint one pass lays down: lower builds up as you go over it ( ⇧1–9, ⇧0 for full )",
+                      action: #selector(flowChanged(_:)))
+        let stack = NSStackView(views: [opacityRow, flowRow])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        view = stack
+    }
+
+    private func row(_ title: String, _ slider: NSSlider, _ readout: NSTextField, _ range: ClosedRange<CGFloat>,
+                     tip: String, action: Selector) -> NSView {
+        let name = NSTextField(labelWithString: title)
+        name.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        slider.minValue = Double(range.lowerBound * 100)
+        slider.maxValue = Double(range.upperBound * 100)
+        slider.doubleValue = 100
+        slider.target = self
+        slider.action = action
+        slider.refusesFirstResponder = true
+        slider.toolTip = tip
+        slider.widthAnchor.constraint(equalToConstant: 140).isActive = true
+        readout.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        readout.widthAnchor.constraint(equalToConstant: 38).isActive = true
+        let r = NSStackView(views: [name, slider, readout])
+        r.spacing = 6
+        return r
+    }
+
+    func show(opacity: CGFloat, flow: CGFloat, flowShown: Bool) {
+        _ = view
+        opacitySlider.doubleValue = Double(opacity * 100)
+        opacityLabel.stringValue = TopBar.percent(opacity)
+        flowSlider.doubleValue = Double(flow * 100)
+        flowLabel.stringValue = TopBar.percent(flow)
+        flowRow.isHidden = !flowShown
+    }
+
+    @objc private func opacityChanged(_ sender: NSSlider) {
+        onOpacity?(CGFloat(sender.doubleValue.rounded()) / 100)
+    }
+
+    @objc private func flowChanged(_ sender: NSSlider) {
+        onFlow?(CGFloat(sender.doubleValue.rounded()) / 100)
     }
 }

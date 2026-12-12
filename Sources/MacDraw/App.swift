@@ -329,6 +329,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if t.usesOpacity && canvas.opacity < 1 {
             status += " · \(Int((canvas.opacity * 100).rounded()))% opacity"
         }
+        if t.usesFlow && canvas.flow < 1 {
+            status += " · \(Int((canvas.flow * 100).rounded()))% flow"
+        }
         statusLabel.stringValue = status + "  —  " + t.hint
         saveSettings()
     }
@@ -436,6 +439,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         let opacity = defaults.double(forKey: "opacity")
         if opacity > 0 { canvas.opacity = CGFloat(opacity) }
+        let flow = defaults.double(forKey: "flow")
+        if flow > 0 { canvas.flow = CGFloat(flow) }
         if let v = int("shapeKind"), let k = ShapeKind(rawValue: v), ShapeKind.pickable.contains(k) {
             canvas.shapeKind = k
         }
@@ -469,6 +474,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                           Double(c.blueComponent), Double(c.alphaComponent)], forKey: "color")
         }
         defaults.set(Double(canvas.opacity), forKey: "opacity")
+        defaults.set(Double(canvas.flow), forKey: "flow")
         defaults.set(canvas.tool.rawValue, forKey: "tool")
         defaults.set(canvas.shapeKind.rawValue, forKey: "shapeKind")
         defaults.set(canvas.penTip.rawValue, forKey: "penTip")
