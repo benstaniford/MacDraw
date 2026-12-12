@@ -47,6 +47,17 @@ final class CanvasView: NSView, NSTextViewDelegate {
         }
     }
 
+    static let flowRange: ClosedRange<CGFloat> = 0.05...1
+
+    /// How much paint the tools that `usesFlow` lay down in one pass: below 1, going back over a spot
+    /// during a stroke builds it up, up to the opacity.
+    var flow: CGFloat = 1 {
+        didSet {
+            flow = min(max(flow, Self.flowRange.lowerBound), Self.flowRange.upperBound)
+            stateChanged()
+        }
+    }
+
     var shapeKind: ShapeKind = .rectangle { didSet { stateChanged() } }
     var fillStyle: FillStyle = .outline { didSet { stateChanged() } }
     var arrowHeads: ArrowHeads = .end { didSet { stateChanged() } }
@@ -220,7 +231,7 @@ final class CanvasView: NSView, NSTextViewDelegate {
             }
         }
         if let c = current {
-            if c.opacity < 1, let layer = makeStrokeLayer() {
+            if c.needsLayer, let layer = makeStrokeLayer() {
                 clipped(layer) { BrushRenderer.render(c.solid, in: layer, finished: false) }
                 strokeLayerDirty = c.bounds
             } else {
@@ -496,11 +507,11 @@ final class CanvasView: NSView, NSTextViewDelegate {
         } else {
             let s = Stroke(tool: t, color: srgbColor, size: sizes[t] ?? t.defaultSize,
                            seed: UInt64.random(in: 0...UInt64.max), opacity: t.usesOpacity ? opacity : 1,
-                           penTip: penTip, pencilKind: pencilKind)
+                           flow: t.usesFlow ? flow : 1, penTip: penTip, pencilKind: pencilKind)
             s.points.append(pt)
             current = s
             strokeLayer = nil
-            if s.opacity < 1 { _ = makeStrokeLayer() }
+            if s.needsLayer { _ = makeStrokeLayer() }
             drawLive(s, index: 0, into: ctx)
         }
     }
@@ -752,10 +763,18 @@ final class CanvasView: NSView, NSTextViewDelegate {
 
     // MARK: - Keyboard (tablet express keys send these)
 
+    /// Key codes of the digit row, 0 to 9, for reading ⇧-digits whatever the keyboard layout.
+    static let digitKeyCodes: [UInt16] = [29, 18, 19, 20, 21, 23, 22, 26, 28, 25]
+
     override func keyDown(with e: NSEvent) {
         let mods = e.modifierFlags.intersection([.command, .control, .option])
         guard mods.isEmpty, let key = e.charactersIgnoringModifiers?.lowercased() else {
             super.keyDown(with: e)
+            return
+        }
+        if e.modifierFlags.contains(.shift), let digit = Self.digitKeyCodes.firstIndex(of: e.keyCode) {
+            // As with opacity: ⇧1 is 10% flow, … ⇧9 is 90%, ⇧0 is full.
+            flow = digit == 0 ? 1 : CGFloat(digit) / 10
             return
         }
         if e.keyCode == 53 { // Esc

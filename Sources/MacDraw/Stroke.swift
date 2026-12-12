@@ -58,6 +58,8 @@ enum Tool: Int, CaseIterable {
     var usesThickness: Bool { isFreehand || [.line, .arrow, .shape].contains(self) }
     /// Tools that lay down paint, so can lay it down see-through.
     var usesOpacity: Bool { [.pen, .pencil, .spray, .fill, .line, .arrow, .shape, .text].contains(self) }
+    /// Freehand painting tools, where paint can build up during a stroke.
+    var usesFlow: Bool { [.pen, .pencil, .spray].contains(self) }
     /// One-off tools (eraser toggle, eye dropper, crop) hand back to the last tool like this.
     var isReturnTarget: Bool { ![.eraser, .eyedropper, .crop].contains(self) }
     /// Tools worth starting with at the next launch.
@@ -138,29 +140,37 @@ final class Stroke {
     let seed: UInt64
     /// The whole stroke is laid down at this opacity, so where it crosses itself it doesn't darken.
     let opacity: CGFloat
+    /// How much paint each dab lays down, 0...1. Below 1, going back over a spot during the stroke
+    /// builds it up, up to the stroke's opacity.
+    let flow: CGFloat
     /// Only used by the pen.
     let penTip: PenTip
     /// Only used by the pencil.
     let pencilKind: PencilKind
     var points: [StrokePoint] = []
 
-    init(tool: Tool, color: CGColor, size: CGFloat, seed: UInt64, opacity: CGFloat = 1,
+    init(tool: Tool, color: CGColor, size: CGFloat, seed: UInt64, opacity: CGFloat = 1, flow: CGFloat = 1,
          penTip: PenTip = .round, pencilKind: PencilKind = .graphite) {
         self.tool = tool
         self.color = color
         self.size = size
         self.seed = seed
         self.opacity = opacity
+        self.flow = flow
         self.penTip = penTip
         self.pencilKind = pencilKind
     }
 
-    /// The same stroke at full strength, for drawing into a layer that is laid down at `opacity`.
+    /// The same stroke at full opacity (flow kept), for drawing into a layer that is laid down at `opacity`.
     var solid: Stroke {
-        let s = Stroke(tool: tool, color: color, size: size, seed: seed, penTip: penTip, pencilKind: pencilKind)
+        let s = Stroke(tool: tool, color: color, size: size, seed: seed, flow: flow, penTip: penTip,
+                       pencilKind: pencilKind)
         s.points = points
         return s
     }
+
+    /// Drawn live into its own layer: see-through, or building up with flow.
+    var needsLayer: Bool { opacity < 1 || flow < 1 }
 
     /// The area the stroke can touch.
     var bounds: CGRect {

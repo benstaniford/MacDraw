@@ -92,6 +92,9 @@ enum BrushRenderer {
     /// Draws the tail from the last midpoint to the final sample. Call once when the stroke ends.
     @discardableResult
     static func renderEnd(_ s: Stroke, in ctx: CGContext) -> CGRect {
+        if s.points.count == 1, let first = s.points.first, usesFlowDabs(s) {
+            return topUpTap(s, at: first, in: ctx)
+        }
         guard s.tool != .spray, let pc = endPiece(s) else { return .null }
         return draw(pc, stroke: s, seedIndex: s.points.count, isDot: false, in: ctx)
     }
@@ -160,6 +163,9 @@ enum BrushRenderer {
         defer { ctx.restoreGState() }
 
         switch s.tool {
+        case .pen where usesFlowDabs(s):
+            drawFlowDabs(pc, stroke: s, isDot: isDot || len < 0.01, len: len, in: ctx)
+
         case .pen where s.penTip.nibAngle != nil:
             drawNib(pc, angle: s.penTip.nibAngle ?? 0, color: s.color, isDot: isDot || len < 0.01, len: len, in: ctx)
 
@@ -202,7 +208,7 @@ enum BrushRenderer {
                 let w = pc.wa + (pc.wb - pc.wa) * t
                 let pr = min(max(pc.pa + (pc.pb - pc.pa) * t, 0), 1)
                 let r = w / 2
-                let alpha = (0.04 + 0.16 * pr) * (0.6 + 0.4 * rng.unit())
+                let alpha = (0.04 + 0.16 * pr) * (0.6 + 0.4 * rng.unit()) * s.flow
                 ctx.setFillColor(s.color.copy(alpha: alpha) ?? s.color)
                 let jx = rng.signed() * r * 0.25
                 let jy = rng.signed() * r * 0.25
@@ -223,6 +229,74 @@ enum BrushRenderer {
             break
         }
         return dirty
+    }
+
+    // MARK: Flow
+
+    /// The pen paints in see-through dabs when its flow is below 1, so paint builds up where it goes
+    /// back over itself. At full flow it keeps its solid, smooth drawing.
+    private static func usesFlowDabs(_ s: Stroke) -> Bool { s.tool == .pen && s.flow < 1 }
+
+    /// Dab thickness across the direction of travel: the round tip's diameter, or a nib's thickness.
+    private static func dabThickness(_ s: Stroke, width w: CGFloat) -> CGFloat {
+        s.penTip.nibAngle == nil ? w : max(1, w * 0.15)
+    }
+
+    /// Alpha for each dab, so that one pass with dabs `spacing` apart over a tip `thickness` across
+    /// comes to `flow` in the middle: the dabs over a point compound to 1 - (1 - a)^(thickness / spacing).
+    static func dabAlpha(flow: CGFloat, spacing: CGFloat, thickness: CGFloat) -> CGFloat {
+        1 - pow(1 - min(max(flow, 0), 1), min(1, spacing / max(thickness, 0.0001)))
+    }
+
+    private static func stamp(_ s: Stroke, at q: CGPoint, width w: CGFloat, alpha: CGFloat, in ctx: CGContext) {
+        ctx.setFillColor(s.color.copy(alpha: alpha) ?? s.color)
+        guard let angle = s.penTip.nibAngle else {
+            fillDot(ctx, q.x, q.y, w / 2)
+            return
+        }
+        // A nib: a thin bar, `w` long, lying along the nib.
+        let n = CGPoint(x: cos(angle), y: sin(angle)), perp = CGPoint(x: -n.y, y: n.x)
+        let h = w / 2, t = dabThickness(s, width: w) / 2
+        ctx.move(to: CGPoint(x: q.x - n.x * h - perp.x * t, y: q.y - n.y * h - perp.y * t))
+        ctx.addLine(to: CGPoint(x: q.x + n.x * h - perp.x * t, y: q.y + n.y * h - perp.y * t))
+        ctx.addLine(to: CGPoint(x: q.x + n.x * h + perp.x * t, y: q.y + n.y * h + perp.y * t))
+        ctx.addLine(to: CGPoint(x: q.x - n.x * h + perp.x * t, y: q.y - n.y * h + perp.y * t))
+        ctx.closePath()
+        ctx.fillPath()
+    }
+
+    /// Evenly spaced see-through dabs along the piece.
+    private static func drawFlowDabs(_ pc: Piece, stroke s: Stroke, isDot: Bool, len: CGFloat, in ctx: CGContext) {
+        ctx.setBlendMode(.normal)
+        let thick = dabThickness(s, width: min(pc.wa, pc.wb))
+        let target = max(0.5, thick * 0.1)
+        if isDot {
+            // The first dab of a stroke: as faint as one along the line, so the start doesn't blot.
+            // A tap that never moves is topped up to the full flow when it ends (see `topUpTap`).
+            stamp(s, at: pc.a, width: pc.wa, alpha: dabAlpha(flow: s.flow, spacing: target, thickness: thick), in: ctx)
+            return
+        }
+        let count = max(1, Int((len / target).rounded(.up)))
+        let a = dabAlpha(flow: s.flow, spacing: len / CGFloat(count), thickness: thick)
+        for k in 1...count {
+            let t = CGFloat(k) / CGFloat(count)
+            stamp(s, at: point(on: pc, t: t), width: pc.wa + (pc.wb - pc.wa) * t, alpha: a, in: ctx)
+        }
+    }
+
+    /// A tap with a flow pen: brings the single faint first dab up to the full flow.
+    private static func topUpTap(_ s: Stroke, at p: StrokePoint, in ctx: CGContext) -> CGRect {
+        let w = width(for: s, pressure: p.pressure)
+        let thick = dabThickness(s, width: w)
+        let first = dabAlpha(flow: s.flow, spacing: max(0.5, thick * 0.1), thickness: thick)
+        let extra = 1 - (1 - s.flow) / (1 - first)
+        guard extra > 0 else { return .null }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.setBlendMode(.normal)
+        stamp(s, at: p.location, width: w, alpha: extra, in: ctx)
+        let r = w / 2 + 2
+        return CGRect(x: p.location.x - r, y: p.location.y - r, width: 2 * r, height: 2 * r)
     }
 
     /// A flat calligraphy nib held at a fixed angle: each step fills the shape the nib sweeps
@@ -281,7 +355,7 @@ enum BrushRenderer {
         let spacingFactor: CGFloat = kind == .chalk ? 0.25 : (kind == .pastel ? 0.15 : 0.2)
         let spacing = max(0.5, min(pc.wa, pc.wb) * spacingFactor)
         let count = isDot ? 1 : max(1, Int((len / spacing).rounded(.up)))
-        func paint(_ alpha: CGFloat) { ctx.setFillColor(s.color.copy(alpha: min(1, alpha)) ?? s.color) }
+        func paint(_ alpha: CGFloat) { ctx.setFillColor(s.color.copy(alpha: min(1, alpha) * s.flow) ?? s.color) }
 
         for k in 0..<count {
             let t: CGFloat = isDot ? 0 : CGFloat(k + 1) / CGFloat(count)
@@ -333,7 +407,7 @@ enum BrushRenderer {
                 let perp = CGPoint(x: -dir.y, y: dir.x)
                 ctx.setLineWidth(max(0.4, r * 0.08))
                 ctx.setLineCap(.round)
-                ctx.setStrokeColor(s.color.copy(alpha: min(1, alpha * 1.5)) ?? s.color)
+                ctx.setStrokeColor(s.color.copy(alpha: min(1, alpha * 1.5) * s.flow) ?? s.color)
                 for _ in 0..<2 {
                     let off = rng.signed() * r * 0.9
                     let cx = q.x + perp.x * off, cy = q.y + perp.y * off
@@ -365,7 +439,7 @@ enum BrushRenderer {
         ctx.saveGState()
         defer { ctx.restoreGState() }
         ctx.setBlendMode(.normal)
-        ctx.setFillColor(s.color)
+        ctx.setFillColor(s.flow < 1 ? (s.color.copy(alpha: s.flow) ?? s.color) : s.color)
         for _ in 0..<count {
             let ang = rng.unit() * 2 * CGFloat.pi
             let d = radius * rng.unit().squareRoot()
