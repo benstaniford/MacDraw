@@ -514,7 +514,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         canvas.sizes = sizes
         if let c = defaults.array(forKey: "color") as? [Double], c.count == 4 {
-            canvas.color = NSColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: c[3])
+            canvas.inkColor = NSColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: c[3])
+        }
+        if let c = defaults.array(forKey: "highlighterColor") as? [Double], c.count == 4 {
+            canvas.highlighterColor = NSColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: c[3])
         }
         let opacity = defaults.double(forKey: "opacity")
         if opacity > 0 { canvas.opacity = CGFloat(opacity) }
@@ -549,9 +552,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         for t in Tool.allCases {
             defaults.set(Double(canvas.sizes[t] ?? t.defaultSize), forKey: "size.\(t.rawValue)")
         }
-        if let c = canvas.color.usingColorSpace(.sRGB) {
-            defaults.set([Double(c.redComponent), Double(c.greenComponent),
-                          Double(c.blueComponent), Double(c.alphaComponent)], forKey: "color")
+        for (color, key) in [(canvas.inkColor, "color"), (canvas.highlighterColor, "highlighterColor")] {
+            if let c = color.usingColorSpace(.sRGB) {
+                defaults.set([Double(c.redComponent), Double(c.greenComponent),
+                              Double(c.blueComponent), Double(c.alphaComponent)], forKey: key)
+            }
         }
         defaults.set(Double(canvas.opacity), forKey: "opacity")
         defaults.set(Double(canvas.flow), forKey: "flow")
