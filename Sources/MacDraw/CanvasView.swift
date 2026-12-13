@@ -758,7 +758,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             drawLive(s, index: s.points.count - 1, into: ctx)
         } else {
             let s = Stroke(tool: t, color: srgbColor, size: sizes[t] ?? t.defaultSize,
-                           seed: UInt64.random(in: 0...UInt64.max), opacity: t.usesOpacity ? opacity : 1,
+                           seed: UInt64.random(in: 0...UInt64.max),
+                           opacity: t == .highlighter ? Tool.highlighterOpacity : (t.usesOpacity ? opacity : 1),
                            flow: t.usesFlow ? flow : 1, penTip: penTip, pencilKind: pencilKind)
             smoother = StrokeSmoother(smoothing)
             straightening = false
