@@ -102,7 +102,7 @@ enum BrushRenderer {
     /// Replays a whole stroke at its opacity. (The piece-by-piece calls above draw at full strength;
     /// the canvas lays a live see-through stroke over the drawing itself.)
     static func render(_ s: Stroke, in ctx: CGContext, finished: Bool) {
-        ctx.withOpacity(s.opacity, in: s.bounds) {
+        ctx.withOpacity(s.opacity, in: s.bounds, blend: s.blendMode) {
             for i in s.points.indices {
                 renderSegment(s, index: i, in: ctx)
             }
@@ -168,6 +168,9 @@ enum BrushRenderer {
 
         case .pen where s.penTip.nibAngle != nil:
             drawNib(pc, angle: s.penTip.nibAngle ?? 0, color: s.color, isDot: isDot || len < 0.01, len: len, in: ctx)
+
+        case .highlighter:
+            drawChisel(pc, stroke: s, isDot: isDot || len < 0.01, len: len, in: ctx)
 
         case .pencil where s.pencilKind != .graphite:
             drawMedium(pc, stroke: s, seedIndex: seedIndex, isDot: isDot, len: len, in: ctx)
@@ -343,6 +346,61 @@ enum BrushRenderer {
             prev = q
             prevW = w
         }
+    }
+
+    /// Size of the highlighter's flat tip: upright, so strokes across a line of text are the full
+    /// thickness and strokes down the page are narrow.
+    static func chiselSize(_ s: Stroke) -> CGSize {
+        CGSize(width: max(1.5, s.size * 0.3), height: s.size)
+    }
+
+    /// The highlighter: each step fills everything the flat tip sweeps over between two points, in
+    /// solid colour. The stroke is laid down see-through as a whole, so overlaps don't darken.
+    private static func drawChisel(_ pc: Piece, stroke s: Stroke, isDot: Bool, len: CGFloat, in ctx: CGContext) {
+        let tip = chiselSize(s)
+        let hw = tip.width / 2, hh = tip.height / 2
+        func corners(_ q: CGPoint) -> [CGPoint] {
+            [CGPoint(x: q.x - hw, y: q.y - hh), CGPoint(x: q.x + hw, y: q.y - hh),
+             CGPoint(x: q.x + hw, y: q.y + hh), CGPoint(x: q.x - hw, y: q.y + hh)]
+        }
+        ctx.setBlendMode(.normal)
+        ctx.setFillColor(s.color)
+        if isDot {
+            ctx.fill(CGRect(x: pc.a.x - hw, y: pc.a.y - hh, width: tip.width, height: tip.height))
+            return
+        }
+        let steps = max(1, min(32, Int((len / 1.5).rounded(.up))))
+        var prev = pc.a
+        for k in 1...steps {
+            let q = point(on: pc, t: CGFloat(k) / CGFloat(steps))
+            let hull = convexHull(corners(prev) + corners(q))
+            if let first = hull.first {
+                ctx.move(to: first)
+                for p in hull.dropFirst() { ctx.addLine(to: p) }
+                ctx.closePath()
+                ctx.fillPath()
+            }
+            prev = q
+        }
+    }
+
+    /// Convex hull of a few points, in order around the edge (Andrew's monotone chain).
+    static func convexHull(_ points: [CGPoint]) -> [CGPoint] {
+        let pts = points.sorted { $0.x != $1.x ? $0.x < $1.x : $0.y < $1.y }
+        guard pts.count > 2 else { return pts }
+        func cross(_ o: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+        }
+        var lower: [CGPoint] = [], upper: [CGPoint] = []
+        for p in pts {
+            while lower.count >= 2 && cross(lower[lower.count - 2], lower[lower.count - 1], p) <= 0 { lower.removeLast() }
+            lower.append(p)
+        }
+        for p in pts.reversed() {
+            while upper.count >= 2 && cross(upper[upper.count - 2], upper[upper.count - 1], p) <= 0 { upper.removeLast() }
+            upper.append(p)
+        }
+        return Array(lower.dropLast() + upper.dropLast())
     }
 
     /// Charcoal, chalk and pastel: seeded dabs and specks along the curve, like graphite but

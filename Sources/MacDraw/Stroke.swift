@@ -1,8 +1,10 @@
 import AppKit
 
 enum Tool: Int, CaseIterable {
-    // Raw values of the first three are stored in user defaults (size.N), so keep them.
-    case pen = 0, pencil, eraser, spray, fill, eyedropper, line, arrow, shape, text, crop, select
+    // Raw values are stored in user defaults (size.N, tool), so keep them. Declaration order is
+    // the order of the palette and the Tools menu.
+    case pen = 0, pencil = 1, eraser = 2, spray = 3, highlighter = 12, fill = 4, eyedropper = 5, line = 6,
+         arrow = 7, shape = 8, text = 9, crop = 10, select = 11
 
     var name: String {
         switch self {
@@ -10,6 +12,7 @@ enum Tool: Int, CaseIterable {
         case .pencil: return "Pencil"
         case .eraser: return "Eraser"
         case .spray: return "Spray Can"
+        case .highlighter: return "Highlighter"
         case .fill: return "Fill"
         case .eyedropper: return "Eye Dropper"
         case .line: return "Line"
@@ -29,6 +32,7 @@ enum Tool: Int, CaseIterable {
         case .pencil: return "n"
         case .eraser: return "e"
         case .spray: return "s"
+        case .highlighter: return "h"
         case .fill: return "f"
         case .eyedropper: return "i"
         case .line: return "l"
@@ -47,6 +51,7 @@ enum Tool: Int, CaseIterable {
         case .pencil: return "pencil"
         case .eraser: return "eraser"
         case .eyedropper: return "eyedropper"
+        case .highlighter: return "highlighter"
         case .line: return "line.diagonal"
         case .arrow: return "arrow.up.right"
         case .shape: return "square.on.circle"
@@ -57,7 +62,7 @@ enum Tool: Int, CaseIterable {
         }
     }
 
-    var isFreehand: Bool { [.pen, .pencil, .eraser, .spray].contains(self) }
+    var isFreehand: Bool { [.pen, .pencil, .eraser, .spray, .highlighter].contains(self) }
     var usesThickness: Bool { isFreehand || [.line, .arrow, .shape].contains(self) }
     /// Tools that lay down paint, so can lay it down see-through.
     var usesOpacity: Bool { [.pen, .pencil, .spray, .fill, .line, .arrow, .shape, .text].contains(self) }
@@ -66,7 +71,12 @@ enum Tool: Int, CaseIterable {
     /// One-off tools (eraser toggle, eye dropper, crop, select) hand back to the last tool like this.
     var isReturnTarget: Bool { ![.eraser, .eyedropper, .crop, .select].contains(self) }
     /// Tools worth starting with at the next launch.
-    var isRestorable: Bool { [.pen, .pencil, .spray, .line, .arrow, .shape].contains(self) }
+    var isRestorable: Bool { [.pen, .pencil, .spray, .highlighter, .line, .arrow, .shape].contains(self) }
+
+    /// The highlighter is always this see-through; it has no opacity setting.
+    static let highlighterOpacity: CGFloat = 0.5
+    /// The highlighter's colour until another is picked for it.
+    static let highlighterYellow = NSColor(srgbRed: 1, green: 0.9, blue: 0, alpha: 1)
 
     var defaultSize: CGFloat {
         switch self {
@@ -74,6 +84,7 @@ enum Tool: Int, CaseIterable {
         case .pencil: return 3
         case .eraser: return 24
         case .spray: return 28
+        case .highlighter: return 18
         case .line, .arrow, .shape: return 3
         default: return 4
         }
@@ -83,6 +94,7 @@ enum Tool: Int, CaseIterable {
         switch self {
         case .pen, .pencil, .spray: return "hold a pen button to erase"
         case .eraser: return "press E to go back"
+        case .highlighter: return "drag to highlight · hold ⇧ for a straight line (snaps to 45°)"
         case .fill: return "click an area to fill it"
         case .eyedropper: return "click to pick a colour (or ⌥-click with any tool)"
         case .line, .arrow: return "drag to draw · hold ⇧ to snap to 45° · drag it or its ends to change it · Esc fixes it"
@@ -176,6 +188,9 @@ final class Stroke {
     /// Drawn live into its own layer: see-through, or building up with flow.
     var needsLayer: Bool { opacity < 1 || flow < 1 }
 
+    /// How the stroke lands on the drawing: the highlighter multiplies, so ink under it stays dark.
+    var blendMode: CGBlendMode { tool == .highlighter ? .multiply : .normal }
+
     /// The area the stroke can touch.
     var bounds: CGRect {
         guard let first = points.first else { return .null }
@@ -189,12 +204,13 @@ final class Stroke {
 
 extension CGContext {
     /// Runs `body` so that everything it draws lands as one piece at `opacity`: parts that overlap
-    /// each other don't build up. `rect` must hold everything drawn.
-    func withOpacity(_ opacity: CGFloat, in rect: CGRect, _ body: () -> Void) {
-        guard opacity < 1 else { body(); return }
+    /// each other don't build up. `rect` must hold everything drawn. The piece lands with `blend`.
+    func withOpacity(_ opacity: CGFloat, in rect: CGRect, blend: CGBlendMode = .normal, _ body: () -> Void) {
+        guard opacity < 1 || blend != .normal else { body(); return }
         saveGState()
         defer { restoreGState() }
-        setAlpha(max(0, opacity))
+        setAlpha(max(0, min(opacity, 1)))
+        setBlendMode(blend)
         beginTransparencyLayer(in: rect, auxiliaryInfo: nil)
         body()
         endTransparencyLayer()

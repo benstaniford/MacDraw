@@ -17,11 +17,32 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     }
     private(set) var lastDrawingTool: Tool = .pen
 
-    var color: NSColor = .black {
+    /// The colour every tool but the highlighter paints with.
+    var inkColor: NSColor = .black {
         didSet {
             updateEditorStyle()
             restyleLive(.ink)
             stateChanged()
+        }
+    }
+
+    /// The highlighter keeps a colour of its own.
+    var highlighterColor: NSColor = Tool.highlighterYellow {
+        didSet { stateChanged() }
+    }
+
+    /// The tool whose colour is shown and set: the eye dropper picks for the tool it hands back to.
+    private var colorTool: Tool { tool == .eyedropper ? lastDrawingTool : tool }
+
+    /// The current tool's colour.
+    var color: NSColor {
+        get { colorTool == .highlighter ? highlighterColor : inkColor }
+        set {
+            if colorTool == .highlighter {
+                highlighterColor = newValue
+            } else {
+                inkColor = newValue
+            }
         }
     }
 
@@ -135,6 +156,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// The pen's last sample, before smoothing.
     private var lastSample: StrokePoint?
     private var smoother = StrokeSmoother(.off)
+    /// The live highlighter stroke is a straight line while ⇧ is held.
+    private var straightening = false
     private var sprayTimer: Timer?
 
     /// Line, arrow, shape and crop drags.
@@ -195,6 +218,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         (color.usingColorSpace(.sRGB) ?? .black).cgColor
     }
 
+    private var srgbInk: CGColor {
+        (inkColor.usingColorSpace(.sRGB) ?? .black).cgColor
+    }
+
     /// Gives keyboard focus to the text being typed, or else the canvas.
     func takeFocus() {
         window?.makeFirstResponder(textEditor ?? self)
@@ -249,12 +276,14 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     }
 
     /// Draws a whole-bitmap-sized image (a snapshot of the bitmap or stroke layer) into a y-down context.
-    private func drawBitmapImage(_ img: CGImage, in ctx: CGContext, alpha: CGFloat = 1) {
+    private func drawBitmapImage(_ img: CGImage, in ctx: CGContext, alpha: CGFloat = 1,
+                                 blend: CGBlendMode = .normal) {
         ctx.saveGState()
         ctx.translateBy(x: 0, y: bitmapSize.height)
         ctx.scaleBy(x: 1, y: -1)
         ctx.interpolationQuality = .none
         ctx.setAlpha(alpha)
+        ctx.setBlendMode(blend)
         ctx.draw(img, in: CGRect(origin: .zero, size: bitmapSize))
         ctx.restoreGState()
     }
@@ -352,7 +381,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             drawBitmapImage(img, in: ctx)
         }
         if let layer = strokeLayer, let c = current, let img = layer.makeImage() {
-            drawBitmapImage(img, in: ctx, alpha: c.opacity)
+            drawBitmapImage(img, in: ctx, alpha: c.opacity, blend: c.blendMode)
         }
         if let sel = selection {
             ctx.saveGState()
@@ -567,7 +596,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             return
         }
         switch tool {
-        case .pen, .pencil, .eraser, .spray: beginPress(e, tool: tool)
+        case .pen, .pencil, .eraser, .spray, .highlighter: beginPress(e, tool: tool)
         case .line, .arrow, .shape:
             if !beginLiveDrag(at: p) {
                 finalizeLive()
@@ -679,7 +708,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         onContentChange?()
     }
 
-    // MARK: Freehand (pen, pencil, eraser, spray)
+    // MARK: Freehand (pen, pencil, eraser, spray, highlighter)
 
     private func beginPress(_ e: NSEvent, tool t: Tool) {
         dropSelection()
@@ -700,15 +729,25 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             lastSample = nil
             return
         }
-        add(StrokePoint(location: location(e), pressure: p))
+        add(StrokePoint(location: location(e), pressure: p), straight: e.modifierFlags.contains(.shift))
     }
 
-    private func add(_ pt: StrokePoint) {
+    private func add(_ pt: StrokePoint, straight: Bool = false) {
         guard let t = activeTool else { return }
         lastSample = pt
         ensureBitmap()
         guard let ctx = bitmap else { return }
 
+        if let s = current, t == .highlighter, straight {
+            straighten(s, to: pt)
+            return
+        }
+        if let s = current, straightening {
+            // ⇧ let go: carry on freehand from the end of the line.
+            straightening = false
+            smoother = StrokeSmoother(smoothing)
+            if let end = s.points.last { _ = smoother.add(end) }
+        }
         if let s = current {
             let pt = smoother.add(pt)
             if t != .spray, let last = s.points.last,
@@ -722,6 +761,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                            seed: UInt64.random(in: 0...UInt64.max), opacity: t.usesOpacity ? opacity : 1,
                            flow: t.usesFlow ? flow : 1, penTip: penTip, pencilKind: pencilKind)
             smoother = StrokeSmoother(smoothing)
+            straightening = false
             s.points.append(smoother.add(pt))
             current = s
             strokeLayer = nil
@@ -737,6 +777,23 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let r = clipped(target) { BrushRenderer.renderSegment(s, index: index, in: target) }
         if strokeLayer != nil { strokeLayerDirty = strokeLayerDirty.union(r) }
         dirty(r)
+    }
+
+    /// Makes the live highlighter stroke a straight line from where it started to `pt`, snapped to 45°.
+    private func straighten(_ s: Stroke, to pt: StrokePoint) {
+        guard let first = s.points.first else { return }
+        straightening = true
+        let end = constrained(from: first.location, to: pt.location, kind: .line, shift: true)
+        s.points = [first, StrokePoint(location: end, pressure: pt.pressure)]
+        guard let layer = strokeLayer else { return }
+        let old = strokeLayerDirty
+        clipped(layer) { layer.clear(CGRect(origin: .zero, size: bitmapSize)) }
+        strokeLayerDirty = .null
+        for i in s.points.indices {
+            let r = clipped(layer) { BrushRenderer.renderSegment(s, index: i, in: layer) }
+            strokeLayerDirty = strokeLayerDirty.union(r)
+        }
+        dirty(old.union(strokeLayerDirty))
     }
 
     /// Keeps spraying while the pen is held still.
@@ -761,17 +818,20 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private func endStroke() {
         guard let s = current else { return }
         // Smoothing lags behind the pen: finish the stroke where the pen lifted.
-        if let raw = lastSample, let ctx = bitmap {
+        if !straightening, let raw = lastSample, let ctx = bitmap {
             for pt in smoother.finish(to: raw) {
                 s.points.append(pt)
                 drawLive(s, index: s.points.count - 1, into: ctx)
             }
         }
         current = nil
+        straightening = false
         if let ctx = bitmap {
             if let layer = strokeLayer {
                 let r = clipped(layer) { BrushRenderer.renderEnd(s, in: layer) }
-                if let img = layer.makeImage() { drawBitmapImage(img, in: ctx, alpha: s.opacity) }
+                if let img = layer.makeImage() {
+                    drawBitmapImage(img, in: ctx, alpha: s.opacity, blend: s.blendMode)
+                }
                 dirty(strokeLayerDirty.union(r))
             } else {
                 dirty(clipped(ctx) { BrushRenderer.renderEnd(s, in: ctx) })
@@ -933,7 +993,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// A colour, size or style setting changed: the live item takes it on.
     private func restyleLive(_ kind: LiveEditKind) {
         guard liveIndex != nil, textEditor == nil, liveDrag == nil else { return }
-        let ink = srgbColor
+        let ink = srgbInk
         editLive(kind) { e in
             switch e {
             case .shape(var s):
@@ -1619,7 +1679,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             brushCursor = .openHand
         } else {
             switch t {
-            case .pen, .pencil, .eraser, .spray: brushCursor = brushOutline(for: t)
+            case .pen, .pencil, .eraser, .spray, .highlighter: brushCursor = brushOutline(for: t)
             case .line, .arrow, .shape, .crop, .select: brushCursor = .crosshair
             case .text: brushCursor = .iBeam
             case .fill: brushCursor = Icons.fillCursor
@@ -1641,7 +1701,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let d = min(max(w * zoom, 4), 160)
         let side = (d + 4).rounded(.up)
         let img = NSImage(size: NSSize(width: side, height: side), flipped: false) { _ in
-            let circle = NSBezierPath(ovalIn: NSRect(x: (side - d) / 2, y: (side - d) / 2, width: d, height: d))
+            // The highlighter's flat tip is an upright bar; everything else is round.
+            let nibW = t == .highlighter ? max(4, d * 0.3) : d
+            let outline = NSRect(x: (side - nibW) / 2, y: (side - d) / 2, width: nibW, height: d)
+            let circle = t == .highlighter ? NSBezierPath(rect: outline) : NSBezierPath(ovalIn: outline)
             if t == .eraser {
                 NSColor(srgbRed: 1, green: 0.4, blue: 0.5, alpha: 0.25).setFill()
                 circle.fill()
