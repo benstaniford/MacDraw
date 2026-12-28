@@ -3,12 +3,13 @@ import XCTest
 
 /// Builds the real window layout off screen and checks Auto Layout leaves the window alone.
 final class WindowLayoutTests: XCTestCase {
-    private func makeWindow(width: CGFloat, height: CGFloat) -> (NSWindow, CanvasView, NSView) {
+    private func makeWindow(width: CGFloat, height: CGFloat, tool: Tool = .pen) -> (NSWindow, CanvasView, NSView) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: true)
         let content = NSView()
         window.contentView = content
         let canvas = CanvasView()
+        canvas.tool = tool
         let palette = ToolPalette()
         let bar = TopBar(canvas: canvas, dragTile: DragTile(), target: NSObject(),
                          undo: NSSelectorFromString("undo:"), clear: NSSelectorFromString("clear:"),
@@ -51,6 +52,11 @@ final class WindowLayoutTests: XCTestCase {
         // The status bar strip along the bottom (an empty view here) must not be painted white.
         let statusY = Int((content.bounds.height - 10) * scale)
         XCTAssertFalse(isWhite(Int(600 * scale), statusY), "canvas painted over the status bar")
+    }
+
+    func testTopBarFitsTheMinimumWindowWidthWithTheRuler() {
+        let (window, _, _) = makeWindow(width: 980, height: 480, tool: .ruler)
+        XCTAssertEqual(window.contentLayoutRect.width, 980, accuracy: 1, "top bar forced the window wider")
     }
 
     func testTopBarFitsTheMinimumWindowWidth() {

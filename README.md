@@ -5,6 +5,7 @@ A small, native macOS drawing app made for graphics tablets. Written in Swift an
 - Runs on **Apple Silicon and Intel** (universal binary), **macOS 13 Ventura and later**
 - Pressure-sensitive **pen**, **pencil** and **spray can**, a **highlighter** for marking up, plus an eraser
 - Paint-style tools: **line**, **arrow**, **shapes** (including flowchart shapes), **fill**, **eye dropper**, **text** with any installed font, and **crop**
+- A **ruler** for marking real distances on photos: give it one known length and it works out the rest
 - A **colour picker**: one-click swatches, plus a colour wheel, hex entry and the full macOS colour panel
 - **Hold a pen button to erase**, and let go to go back to drawing
 - **⌘S saves instantly** to `~/GraphicsTab` as `drawing-0001.png`, `drawing-0002.png`, … (the folder is created if it's missing)
@@ -36,13 +37,14 @@ Pick a tool from the palette on the left, or press its key. The bar at the top h
 | `I` | Eye dropper | Picks a colour, then goes back to the last tool. ⌥-click does the same with any tool |
 | `L` | Line | Hold ⇧ to snap to 45° |
 | `A` | Arrow | One head or both ends. Hold ⇧ to snap to 45° |
+| `D` | Ruler | Drag along something and type its length in mm, cm, m or km. The first ruler sets the scale, and later ones suggest their distance: press ↩ to accept it or type another. Tick *Set scale from this* to change the scale. Clearing the canvas or opening another image resets it. Click the last ruler to retype its distance. Hold ⇧ to snap to 45° |
 | `R` | Shapes | Rectangle, rounded rectangle, terminator, ellipse, diamond, parallelogram, document, cylinder, hexagon, triangle. Outline, filled, or outline on white (good for flowcharts drawn over lines). Hold ⇧ for a square or circle |
 | `T` | Text | Click and type. Pick the font, size, bold and italic in the top bar. ⌘↩ or click away to finish, Esc to cancel |
 | `C` | Crop | Drag around the part to keep. ⌘Z undoes it |
 
 Esc cancels a shape or crop while you're dragging.
 
-The last line, arrow, shape or text you place stays editable until you do something else: drag it to move it, drag its handles to resize it (or a line's ends to move them), nudge it with the arrow keys, or change the colour, thickness, fill, shape or font and it changes too. Click text with the Text tool to retype it. Each change is one undo step. It becomes part of the picture when you pick another tool, draw somewhere else, or press Esc. Holding a pen button erases whatever tool is selected.
+The last line, arrow, ruler, shape or text you place stays editable until you do something else: drag it to move it, drag its handles to resize it (or the ends of a line or ruler to move them), nudge it with the arrow keys, or change the colour, thickness, fill, shape or font and it changes too. Click text with the Text tool to retype it. Each change is one undo step. It becomes part of the picture when you pick another tool, draw somewhere else, or press Esc. Holding a pen button erases whatever tool is selected.
 
 ## Shortcuts
 

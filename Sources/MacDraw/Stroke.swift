@@ -4,7 +4,7 @@ enum Tool: Int, CaseIterable {
     // Raw values are stored in user defaults (size.N, tool), so keep them. Declaration order is
     // the order of the palette and the Tools menu.
     case pen = 0, pencil = 1, eraser = 2, spray = 3, highlighter = 12, fill = 4, eyedropper = 5, line = 6,
-         arrow = 7, shape = 8, text = 9, crop = 10, select = 11
+         arrow = 7, ruler = 13, shape = 8, text = 9, crop = 10, select = 11
 
     var name: String {
         switch self {
@@ -17,6 +17,7 @@ enum Tool: Int, CaseIterable {
         case .eyedropper: return "Eye Dropper"
         case .line: return "Line"
         case .arrow: return "Arrow"
+        case .ruler: return "Ruler"
         case .shape: return "Shapes"
         case .text: return "Text"
         case .crop: return "Crop"
@@ -37,6 +38,7 @@ enum Tool: Int, CaseIterable {
         case .eyedropper: return "i"
         case .line: return "l"
         case .arrow: return "a"
+        case .ruler: return "d"
         case .shape: return "r"
         case .text: return "t"
         case .crop: return "c"
@@ -54,6 +56,7 @@ enum Tool: Int, CaseIterable {
         case .highlighter: return "highlighter"
         case .line: return "line.diagonal"
         case .arrow: return "arrow.up.right"
+        case .ruler: return "ruler"
         case .shape: return "square.on.circle"
         case .text: return "textformat"
         case .crop: return "crop"
@@ -63,15 +66,15 @@ enum Tool: Int, CaseIterable {
     }
 
     var isFreehand: Bool { [.pen, .pencil, .eraser, .spray, .highlighter].contains(self) }
-    var usesThickness: Bool { isFreehand || [.line, .arrow, .shape].contains(self) }
+    var usesThickness: Bool { isFreehand || [.line, .arrow, .ruler, .shape].contains(self) }
     /// Tools that lay down paint, so can lay it down see-through.
-    var usesOpacity: Bool { [.pen, .pencil, .spray, .fill, .line, .arrow, .shape, .text].contains(self) }
+    var usesOpacity: Bool { [.pen, .pencil, .spray, .fill, .line, .arrow, .ruler, .shape, .text].contains(self) }
     /// Freehand painting tools, where paint can build up during a stroke.
     var usesFlow: Bool { [.pen, .pencil, .spray].contains(self) }
     /// One-off tools (eraser toggle, eye dropper, crop, select) hand back to the last tool like this.
     var isReturnTarget: Bool { ![.eraser, .eyedropper, .crop, .select].contains(self) }
     /// Tools worth starting with at the next launch.
-    var isRestorable: Bool { [.pen, .pencil, .spray, .highlighter, .line, .arrow, .shape].contains(self) }
+    var isRestorable: Bool { [.pen, .pencil, .spray, .highlighter, .line, .arrow, .ruler, .shape].contains(self) }
 
     /// The highlighter is always this see-through; it has no opacity setting.
     static let highlighterOpacity: CGFloat = 0.5
@@ -85,7 +88,7 @@ enum Tool: Int, CaseIterable {
         case .eraser: return 24
         case .spray: return 28
         case .highlighter: return 18
-        case .line, .arrow, .shape: return 3
+        case .line, .arrow, .ruler, .shape: return 3
         default: return 4
         }
     }
@@ -98,6 +101,7 @@ enum Tool: Int, CaseIterable {
         case .fill: return "click an area to fill it"
         case .eyedropper: return "click to pick a colour (or ⌥-click with any tool)"
         case .line, .arrow: return "drag to draw · hold ⇧ to snap to 45° · drag it or its ends to change it · Esc fixes it"
+        case .ruler: return "drag to measure · hold ⇧ to snap to 45° · drag it or its ends to change it · click it to retype the distance"
         case .shape: return "drag to draw · hold ⇧ for a square or circle · drag it or its handles to change it · Esc fixes it"
         case .text: return "click to type · ⌘↩ or click away to finish · click it to retype, drag to move"
         case .crop: return "drag around the part to keep · ⌘Z undoes"
@@ -222,12 +226,14 @@ enum CanvasItem {
     case stroke(Stroke)
     case shape(ShapeItem)
     case text(TextItem)
+    /// A distance marked with the Ruler tool.
+    case ruler(RulerItem)
     case fill(FillItem)
     /// A picture pasted, dropped or opened.
     case image(ImageItem)
     /// Part of the drawing lifted with the Select tool and put down elsewhere, scaled, or deleted.
     case move(MoveItem)
-    /// The shape or text placed just before, changed while it was still editable.
+    /// The shape, text or ruler placed just before, changed while it was still editable.
     case edit(EditableItem)
     /// Keep only this rect (in points), moved to the top left.
     case crop(CGRect)
