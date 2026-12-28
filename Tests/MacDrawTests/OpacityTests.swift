@@ -7,7 +7,7 @@ private let black = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
 final class OpacityRenderTests: XCTestCase {
     func testOnlyPaintingToolsUseOpacity() {
         XCTAssertEqual(Set(Tool.allCases.filter(\.usesOpacity)),
-                       [.pen, .pencil, .spray, .fill, .line, .arrow, .shape, .text])
+                       [.pen, .pencil, .spray, .fill, .line, .arrow, .ruler, .shape, .text])
     }
 
     func testStrokeThatCrossesItselfStaysEvenlySeeThrough() {
