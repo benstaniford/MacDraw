@@ -87,6 +87,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     var shapeKind: ShapeKind = .rectangle { didSet { restyleLive(.shapeKind); stateChanged() } }
     var fillStyle: FillStyle = .outline { didSet { restyleLive(.fillStyle); stateChanged() } }
     var arrowHeads: ArrowHeads = .end { didSet { restyleLive(.arrowHeads); stateChanged() } }
+    /// The unit rulers are labelled in.
+    var rulerUnit: LengthUnit = .cm {
+        didSet {
+            if let prompt = rulerPrompt { prompt.setUnit(rulerUnit) } else { restyleLive(.unit) }
+            stateChanged()
+        }
+    }
     var fillTolerance: FillTolerance = .medium { didSet { stateChanged() } }
     /// How much freehand strokes are steadied. Takes effect from the next stroke.
     var smoothing: Smoothing = .off { didSet { stateChanged() } }
@@ -101,7 +108,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// Goes up on every change to the drawing; used to tell whether it has been saved.
     private(set) var changeCount = 0
 
-    var canUndo: Bool { !isBusy && (!items.isEmpty || textEditor != nil || selection != nil) }
+    var canUndo: Bool {
+        rulerPrompt != nil || (!isBusy && (!items.isEmpty || textEditor != nil || selection != nil))
+    }
     var canRedo: Bool { !isBusy && selection == nil && !redoItems.isEmpty }
 
     /// True if anything has been drawn since the last clear.
@@ -160,11 +169,17 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private var straightening = false
     private var sprayTimer: Timer?
 
-    /// Line, arrow, shape and crop drags.
+    /// Line, arrow, ruler, shape and crop drags.
     private var dragStart: CGPoint?
-    private var previewShape: ShapeItem?
+    private var previewItem: EditableItem?
     private var previewDirty = CGRect.null
     private var cropRect: CGRect?
+
+    /// Asks how long the ruler just drawn is, or the live one when it has been clicked.
+    private(set) var rulerPrompt: RulerPromptController?
+    private var rulerPopover: NSPopover?
+    /// A ruler that has been drawn but not placed, as its length is still being asked for.
+    private(set) var pendingRuler: RulerItem?
 
     private var textEditor: TextEditorView?
     var isEditingText: Bool { textEditor != nil }
@@ -177,7 +192,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// Dragging the floating selection: by a handle to scale it, or by its middle to move it.
     private var selectionDrag: (handle: SelectionHandle?, start: CGPoint, rect: CGRect)?
 
-    /// Where in `items` the live shape or text is: the last one placed, still editable and drawn
+    /// Where in `items` the live shape, text or ruler is: the last one placed, still editable and drawn
     /// over the bitmap rather than in it. Only edits to it follow it in the list.
     private(set) var liveIndex: Int?
     /// Dragging the live item: by a handle to resize it, or by its middle to move it.
@@ -189,7 +204,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// The last edit, so a quick run of the same kind is one undo step.
     private var lastEdit: (kind: LiveEditKind, time: Date)?
 
-    private var isBusy: Bool { current != nil || dragStart != nil || selectionDrag != nil || liveDrag != nil }
+    private var isBusy: Bool { current != nil || dragStart != nil || selectionDrag != nil || liveDrag != nil
+        || rulerPrompt != nil }
 
     /// Space is held: dragging scrolls the view instead of drawing.
     private(set) var isSpacePanning = false
@@ -222,8 +238,12 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         (inkColor.usingColorSpace(.sRGB) ?? .black).cgColor
     }
 
-    /// Gives keyboard focus to the text being typed, or else the canvas.
+    /// Gives keyboard focus to the text or distance being typed, or else the canvas.
     func takeFocus() {
+        if let prompt = rulerPrompt {
+            prompt.focus()
+            return
+        }
         window?.makeFirstResponder(textEditor ?? self)
     }
 
@@ -337,6 +357,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             return .null
         case .shape(let s): return ShapeRenderer.render(s, in: ctx)
         case .text(let t): return TextRenderer.render(t, in: ctx)
+        case .ruler(let r): return RulerRenderer.render(r, in: ctx)
         case .fill(let f): return FloodFill.render(f, in: ctx)
         case .image(let i): return ImageRenderer.render(i, in: ctx)
         case .move(let m): return SelectionRenderer.render(m, in: ctx)
@@ -404,10 +425,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             ctx.restoreGState()
         }
 
-        if let s = previewShape {
+        if let e = previewItem ?? pendingRuler.map({ .ruler($0) }) {
             ctx.saveGState()
             ctx.clip(to: pageRect)
-            ShapeRenderer.render(s, in: ctx)
+            e.render(in: ctx)
             ctx.restoreGState()
         }
 
@@ -416,8 +437,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             ctx.clip(to: pageRect)
             e.render(in: ctx)
             ctx.restoreGState()
-            if e.isLine {
-                if case .shape(let s) = e { dashedLine(from: s.start, to: s.end, in: ctx) }
+            if let ends = e.lineEnds {
+                // Not over a ruler: it would run through the label.
+                if case .shape = e { dashedLine(from: ends.start, to: ends.end, in: ctx) }
             } else {
                 dashedBox(e.frame.insetBy(dx: -3, dy: -3), in: ctx)
             }
@@ -580,6 +602,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             commitText()
             return
         }
+        // The same goes for a ruler's distance.
+        if rulerPrompt != nil {
+            settleRuler()
+            return
+        }
         window?.makeFirstResponder(self)
         if isSpacePanning {
             beginPan(e)
@@ -597,7 +624,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         }
         switch tool {
         case .pen, .pencil, .eraser, .spray, .highlighter: beginPress(e, tool: tool)
-        case .line, .arrow, .shape:
+        case .line, .arrow, .ruler, .shape:
             if !beginLiveDrag(at: p) {
                 finalizeLive()
                 beginShape(at: p)
@@ -621,7 +648,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             addSample(e)
         } else if liveDrag != nil {
             updateLiveDrag(to: location(e), keepAspect: e.modifierFlags.contains(.shift))
-        } else if previewShape != nil {
+        } else if previewItem != nil {
             updateShape(e)
         } else if let start = dragStart, tool == .crop {
             updateCrop(from: start, to: location(e))
@@ -642,7 +669,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         } else if liveDrag != nil {
             updateLiveDrag(to: location(e), keepAspect: e.modifierFlags.contains(.shift))
             endLiveDrag()
-        } else if previewShape != nil {
+        } else if previewItem != nil {
             updateShape(e)
             commitShape()
         } else if dragStart != nil, tool == .crop {
@@ -846,38 +873,141 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         onContentChange?()
     }
 
-    // MARK: Line, arrow, shapes
+    // MARK: Line, arrow, ruler, shapes
 
     private func beginShape(at p: CGPoint) {
+        dragStart = p
+        previewDirty = .null
+        if tool == .ruler {
+            previewItem = .ruler(RulerItem(start: p, end: p, color: srgbInk, width: currentSize,
+                                           opacity: opacity, unit: rulerUnit))
+            return
+        }
         let kind: ShapeKind
         switch tool {
         case .line: kind = .line
         case .arrow: kind = .arrow
         default: kind = shapeKind
         }
-        dragStart = p
-        previewShape = ShapeItem(kind: kind, start: p, end: p, color: srgbColor, width: currentSize,
-                                 fillStyle: fillStyle, arrowHeads: arrowHeads, opacity: opacity)
-        previewDirty = .null
+        previewItem = .shape(ShapeItem(kind: kind, start: p, end: p, color: srgbColor, width: currentSize,
+                                       fillStyle: fillStyle, arrowHeads: arrowHeads, opacity: opacity))
     }
 
     private func updateShape(_ e: NSEvent) {
-        guard var s = previewShape, let start = dragStart else { return }
-        s.end = constrained(from: start, to: location(e), kind: s.kind, shift: e.modifierFlags.contains(.shift))
-        previewShape = s
-        let r = ShapeRenderer.bounds(s)
+        guard var item = previewItem, let start = dragStart else { return }
+        var kind = ShapeKind.line
+        if case .shape(let s) = item { kind = s.kind }
+        let end = constrained(from: start, to: location(e), kind: kind, shift: e.modifierFlags.contains(.shift))
+        item = item.resized(.end, to: end, keepAspect: false)
+        if case .ruler(let r) = item, let scale = rulerScale { item = .ruler(r.measured(metresPerPoint: scale)) }
+        previewItem = item
+        let r = item.bounds
         dirty(r.union(previewDirty))
         previewDirty = r
     }
 
     private func commitShape() {
-        guard let s = previewShape else { return }
-        previewShape = nil
+        guard let item = previewItem else { return }
+        previewItem = nil
         dragStart = nil
         dirty(previewDirty)
         previewDirty = .null
-        guard hypot(s.end.x - s.start.x, s.end.y - s.start.y) >= 2 else { return }
-        placeLive(.shape(s))
+        switch item {
+        case .shape(let s):
+            guard hypot(s.end.x - s.start.x, s.end.y - s.start.y) >= 2 else { return }
+            placeLive(item)
+        case .ruler(let r):
+            guard r.length >= 2 else { return }
+            pendingRuler = r
+            askDistance(of: r, offersScale: rulerScale != nil)
+        case .text:
+            break
+        }
+    }
+
+    // MARK: Ruler
+
+    /// Metres to a point of the drawing, from the last ruler that set it. Nil until one has, and
+    /// again after the drawing is cleared or replaced.
+    var rulerScale: Double? {
+        for item in CanvasItem.resolved(items).reversed() {
+            switch item {
+            case .clear: return nil
+            case .image(let i) where i.replacesDrawing: return nil
+            case .ruler(let r) where r.setsScale: return r.metresPerPoint
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    private func askDistance(of r: RulerItem, offersScale: Bool) {
+        let prompt = RulerPromptController(metres: r.metres > 0 ? r.metres : nil, unit: r.unit, offersScale: offersScale)
+        prompt.onDone = { [weak self] accepted in
+            if accepted { self?.settleRuler() } else { self?.cancelRuler() }
+        }
+        rulerPrompt = prompt
+        needsDisplay = true
+        onStateChange?()
+        guard let win = window, win.isVisible else { return }
+        // Clicks outside are handled here, so that one on the canvas only finishes the typing and
+        // the toolbar can still restyle the ruler.
+        let popover = NSPopover()
+        popover.behavior = .applicationDefined
+        popover.contentViewController = prompt
+        rulerPopover = popover
+        var anchor = RulerRenderer.bounds(r).intersection(visibleRect)
+        if anchor.isEmpty { anchor = visibleRect }
+        popover.show(relativeTo: anchor, of: self, preferredEdge: .maxY)
+    }
+
+    /// Takes the distance typed so far. A new ruler without a usable one is dropped.
+    func settleRuler() {
+        guard let prompt = rulerPrompt else { return }
+        if let a = prompt.answer {
+            confirmRuler(metres: a.metres, unit: a.unit, setsScale: a.setsScale)
+        } else {
+            cancelRuler()
+        }
+    }
+
+    /// Places the new ruler, or relabels the live one. The first on a drawing always sets the scale.
+    private func confirmRuler(metres: Double, unit: LengthUnit, setsScale: Bool) {
+        closeRulerPrompt()
+        if var r = pendingRuler {
+            pendingRuler = nil
+            r.metres = metres
+            r.unit = unit
+            r.setsScale = setsScale || rulerScale == nil
+            placeLive(.ruler(r))
+        } else {
+            editLive(.distance, coalesce: false) { e in
+                guard case .ruler(var r) = e else { return }
+                r.metres = metres
+                r.unit = unit
+                r.setsScale = r.setsScale || setsScale
+                e = .ruler(r)
+            }
+        }
+        rulerUnit = unit
+    }
+
+    /// Drops the new ruler, or leaves the live one as it was.
+    func cancelRuler() {
+        guard rulerPrompt != nil else { return }
+        closeRulerPrompt()
+        pendingRuler = nil
+        needsDisplay = true
+        onStateChange?()
+    }
+
+    private func closeRulerPrompt() {
+        rulerPrompt = nil
+        guard let popover = rulerPopover else { return }
+        rulerPopover = nil
+        popover.close()
+        window?.makeKey()
+        window?.makeFirstResponder(self)
     }
 
     /// ⇧ snaps lines to 45° steps and makes shapes square.
@@ -906,9 +1036,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             selectionDrag = nil
             needsDisplay = true
         }
-        guard dragStart != nil || previewShape != nil || cropRect != nil || marquee != nil else { return }
+        guard dragStart != nil || previewItem != nil || cropRect != nil || marquee != nil else { return }
         dragStart = nil
-        previewShape = nil
+        previewItem = nil
         previewDirty = .null
         cropRect = nil
         marquee = nil
@@ -917,7 +1047,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     // MARK: The live item
 
-    /// The live shape or text, with its edits applied.
+    /// The live shape, text or ruler, with its edits applied.
     var liveItem: EditableItem? {
         guard let i = liveIndex, i < items.count, var e = EditableItem(items[i]) else { return nil }
         for case .edit(let changed) in items[(i + 1)...] { e = changed }
@@ -931,7 +1061,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         return liveDragItem ?? liveItem
     }
 
-    /// Adds a new shape or text, left editable.
+    /// Adds a new shape, text or ruler, left editable.
     private func placeLive(_ e: EditableItem) {
         finalizeLive()
         items.append(e.canvasItem)
@@ -993,6 +1123,12 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     /// A colour, size or style setting changed: the live item takes it on.
     private func restyleLive(_ kind: LiveEditKind) {
+        if var r = pendingRuler {
+            restyle(&r, kind)
+            pendingRuler = r
+            needsDisplay = true
+            return
+        }
         guard liveIndex != nil, textEditor == nil, liveDrag == nil else { return }
         let ink = srgbInk
         editLive(kind) { e in
@@ -1016,7 +1152,21 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 default: break
                 }
                 e = .text(t)
+            case .ruler(var r):
+                restyle(&r, kind)
+                e = .ruler(r)
             }
+        }
+    }
+
+    private func restyle(_ r: inout RulerItem, _ kind: LiveEditKind) {
+        switch kind {
+        case .ink:
+            r.color = srgbInk
+            r.opacity = opacity
+        case .width: r.width = sizes[.ruler] ?? r.width
+        case .unit: r.unit = rulerUnit
+        default: break
         }
     }
 
@@ -1027,7 +1177,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         guard handle != nil || e.contains(p, radius: handleRadius) else { return false }
         liveDrag = (handle: handle, start: p, original: e, moved: false)
         liveDragItem = nil
-        if handle == nil, case .shape = e { NSCursor.closedHand.set() }
+        if handle == nil {
+            if case .text = e {} else { NSCursor.closedHand.set() }
+        }
         needsDisplay = true
         return true
     }
@@ -1038,14 +1190,20 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         liveDrag = d
         guard d.moved else { return }
         if let h = d.handle {
-            liveDragItem = d.original.resized(h, to: p, keepAspect: keepAspect)
+            var changed = d.original.resized(h, to: p, keepAspect: keepAspect)
+            if case .ruler(let r) = changed {
+                guard r.length >= 2 else { return }
+                // The ruler that sets the scale keeps its distance, and the scale follows it.
+                if !r.setsScale, let scale = rulerScale { changed = .ruler(r.measured(metresPerPoint: scale)) }
+            }
+            liveDragItem = changed
         } else {
             liveDragItem = d.original.moved(dx: (p.x - d.start.x).rounded(), dy: (p.y - d.start.y).rounded())
         }
         needsDisplay = true
     }
 
-    /// Records the drag as one edit. A click on live text, without a drag, opens it for typing.
+    /// Records the drag as one edit. A click on live text or a ruler, without a drag, opens it for typing.
     private func endLiveDrag() {
         guard let d = liveDrag else { return }
         let changed = liveDragItem
@@ -1055,6 +1213,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         updateCursor()
         if !d.moved, d.handle == nil, case .text(let t) = d.original {
             reeditText(t)
+        } else if !d.moved, d.handle == nil, case .ruler(let r) = d.original {
+            askDistance(of: r, offersScale: !r.setsScale)
         } else if let changed {
             editLive(.drag, coalesce: false) { $0 = changed }
         }
@@ -1352,6 +1512,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     private func finishPendingWork() {
         commitText()
+        settleRuler()
         cancelDrag()
         dropSelection()
         finalizeLive()
@@ -1366,6 +1527,14 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let mods = e.modifierFlags.intersection([.command, .control, .option])
         guard mods.isEmpty, let key = e.charactersIgnoringModifiers?.lowercased() else {
             super.keyDown(with: e)
+            return
+        }
+        if let prompt = rulerPrompt { // typing belongs to it, but the canvas has the keyboard
+            switch e.keyCode {
+            case 53: cancelRuler() // Esc
+            case 36, 76: settleRuler() // Return, Enter
+            default: prompt.focus()
+            }
             return
         }
         if e.modifierFlags.contains(.shift), let digit = Self.digitKeyCodes.firstIndex(of: e.keyCode) {
@@ -1464,7 +1633,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     }
 
     func undo() {
-        // Undo while typing throws the text away.
+        // Undo while typing throws the text, or the new ruler, away.
+        if rulerPrompt != nil {
+            cancelRuler()
+            return
+        }
         if textEditor != nil {
             cancelText()
             return
@@ -1502,6 +1675,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     func clearCanvas() {
         cancelText()
+        cancelRuler()
         discardSelection()
         if !isBusy { finalizeLive() }
         guard !isBusy, hasContent || pageSize != nil else { return }
@@ -1655,6 +1829,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     func pngData() -> Data? {
         commitText()
+        settleRuler()
         dropSelection()
         guard let img = flattenedImage() else { return nil }
         let rep = NSBitmapImageRep(cgImage: img)
@@ -1681,7 +1856,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         } else {
             switch t {
             case .pen, .pencil, .eraser, .spray, .highlighter: brushCursor = brushOutline(for: t)
-            case .line, .arrow, .shape, .crop, .select: brushCursor = .crosshair
+            case .line, .arrow, .ruler, .shape, .crop, .select: brushCursor = .crosshair
             case .text: brushCursor = .iBeam
             case .fill: brushCursor = Icons.fillCursor
             case .eyedropper: brushCursor = Icons.eyedropperCursor

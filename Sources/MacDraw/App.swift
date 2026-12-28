@@ -65,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Asks about unsaved work. Returns false if the user cancelled.
     private func confirmUnsaved() -> Bool {
         canvas.commitText()
+        canvas.settleRuler()
         guard isUnsaved else { return true }
         let alert = NSAlert()
         alert.messageText = "Save your drawing first?"
@@ -394,6 +395,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     // MARK: - Saving, copying
 
     @objc func quickSave(_ sender: Any?) {
+        canvas.settleRuler()
         if let url = lastSavedURL, lastSavedChange == canvas.changeCount,
            FileManager.default.fileExists(atPath: url.path) {
             flash("Already saved as \(url.lastPathComponent)")
@@ -530,6 +532,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let v = int("pencilKind"), let k = PencilKind(rawValue: v) { canvas.pencilKind = k }
         if let v = int("fillStyle"), let f = FillStyle(rawValue: v) { canvas.fillStyle = f }
         if let v = int("arrowHeads"), let a = ArrowHeads(rawValue: v) { canvas.arrowHeads = a }
+        if let v = int("rulerUnit"), let u = LengthUnit(rawValue: v) { canvas.rulerUnit = u }
         if let v = int("fillTolerance"), let t = FillTolerance(rawValue: v) { canvas.fillTolerance = t }
         if let v = int("smoothing"), let s = Smoothing(rawValue: v) { canvas.smoothing = s }
 
@@ -566,6 +569,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         defaults.set(canvas.pencilKind.rawValue, forKey: "pencilKind")
         defaults.set(canvas.fillStyle.rawValue, forKey: "fillStyle")
         defaults.set(canvas.arrowHeads.rawValue, forKey: "arrowHeads")
+        defaults.set(canvas.rulerUnit.rawValue, forKey: "rulerUnit")
         defaults.set(canvas.fillTolerance.rawValue, forKey: "fillTolerance")
         defaults.set(canvas.smoothing.rawValue, forKey: "smoothing")
         defaults.set(canvas.textStyle.family, forKey: "font.family")

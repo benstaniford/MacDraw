@@ -17,6 +17,7 @@ final class TopBar: NSObject, NSComboBoxDelegate {
     private var shapePopup: NSPopUpButton!
     private var fillStylePopup: NSPopUpButton!
     private var arrowPopup: NSPopUpButton!
+    private var rulerUnitPopup: NSPopUpButton!
     private var fontPopup: NSPopUpButton!
     private var fontSizeBox: NSComboBox!
     private var styleControl: NSSegmentedControl!
@@ -135,6 +136,10 @@ final class TopBar: NSObject, NSComboBoxDelegate {
         arrowPopup = popup(ArrowHeads.allCases.map { ($0.name, $0.rawValue, NSImage?.none) },
                            action: #selector(arrowPicked(_:)), tip: "Arrowheads")
         optionGroups[.arrow] = group([arrowPopup])
+
+        rulerUnitPopup = popup(LengthUnit.allCases.map { ($0.symbol, $0.rawValue, NSImage?.none) },
+                               action: #selector(rulerUnitPicked(_:)), tip: "Unit for distances")
+        optionGroups[.ruler] = group([rulerUnitPopup])
 
         let families = NSFontManager.shared.availableFontFamilies.filter { !$0.hasPrefix(".") }
         fontPopup = popup(families.enumerated().map { ($0.element, $0.offset, NSImage?.none) },
@@ -279,6 +284,7 @@ final class TopBar: NSObject, NSComboBoxDelegate {
         shapePopup.selectItem(withTag: canvas.shapeKind.rawValue)
         fillStylePopup.selectItem(withTag: canvas.fillStyle.rawValue)
         arrowPopup.selectItem(withTag: canvas.arrowHeads.rawValue)
+        rulerUnitPopup.selectItem(withTag: canvas.rulerUnit.rawValue)
         tolerancePopup.selectItem(withTag: canvas.fillTolerance.rawValue)
 
         let style = canvas.textStyle
@@ -362,6 +368,11 @@ final class TopBar: NSObject, NSComboBoxDelegate {
 
     @objc private func arrowPicked(_ sender: NSPopUpButton) {
         if let a = ArrowHeads(rawValue: sender.selectedTag()) { canvas.arrowHeads = a }
+        canvas.takeFocus()
+    }
+
+    @objc private func rulerUnitPicked(_ sender: NSPopUpButton) {
+        if let u = LengthUnit(rawValue: sender.selectedTag()) { canvas.rulerUnit = u }
         canvas.takeFocus()
     }
 
